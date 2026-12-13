@@ -8,4 +8,5 @@ pub mod net;
 pub mod procs;
 pub mod report;
 pub mod store;
+pub mod traffic;
 pub mod versions;

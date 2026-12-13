@@ -149,6 +149,7 @@
  "its memory only goes up: %1 to %2 MiB in %3": "sa mémoire ne fait que monter : de %1 à %2 Mio en %3",
  "its open files only go up: %1 to %2 in %3": "ses fichiers ouverts ne font que monter : de %1 à %2 en %3",
  "its threads only go up: %1 to %2 in %3": "ses fils d’exécution ne font que monter : de %1 à %2 en %3",
+ "main client: %1": "client principal : %1",
  "of %1": "sur %1",
  "of one core": "d’un cœur",
  "programs waited for the CPU (the program named used the most) during %1 in 24 h": "des programmes ont attendu le processeur (celui nommé l’utilisait le plus) pendant %1 en 24 h",
@@ -157,5 +158,6 @@
  "since %1": "depuis %1",
  "wakes the CPU %1 times per second": "réveille le processeur %1 fois par seconde",
  "while not in use": "hors utilisation",
+ "works in bursts: %1 s of CPU every %2": "travaille par à-coups : %1 s de processeur toutes les %2",
  "wrote %1 GiB in the background in 24 h": "a écrit %1 Gio en arrière-plan en 24 h"
 }

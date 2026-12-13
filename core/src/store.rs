@@ -9,7 +9,8 @@
 //                                             one group; procs 0 = it ended. Not written = no activity, same memory
 //   K <kind> <name> <own_kb> <swap_kb> <threads> <fds> <wake> <gpu_ms>
 //                                             keyframe detail (wake, gpu_ms: deltas since the previous keyframe)
-//   E <unix_s> <event> <detail...>            start, end, sleep, collector, version (<kind>:<name> <version>)
+//   E <unix_s> <event> <detail...>            start, end, sleep, collector, version (<kind>:<name> <version>),
+//                                             link (<client kind>:<name> <local server kind>:<name> <bytes>)
 // Downsampled files have the same lines, one T per bucket, every group written, rss = mean and rss_max = peak.
 // bg_cpu, bg_wr: the part of cpu_ticks and wr of the samples without the focus, lost otherwise in a bucket half in use.
 use crate::procs::GroupId;

@@ -10,6 +10,7 @@ PREFIX ?= /usr/local
 DESTDIR ?=
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
+SVDIR ?= /etc/sv
 CARGO ?= cargo
 TARGET_DIR ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)
 # cxx-qt finds Qt through qmake (Qt 6 only)
@@ -37,6 +38,9 @@ install: build install-data
 	install -Dm755 $(TARGET_DIR)/release/fili-stats $(DESTDIR)$(BINDIR)/fili-stats
 	ln -sf fili-stats $(DESTDIR)$(BINDIR)/sismographe
 	install -Dm755 $(TARGET_DIR)/release/fili-stats-window $(DESTDIR)$(BINDIR)/fili-stats-window
+	install -Dm755 data/sv/run $(DESTDIR)$(SVDIR)/fili-stats/run
+	install -Dm755 data/sv/finish $(DESTDIR)$(SVDIR)/fili-stats/finish
+	ln -sfn /run/runit/supervise.fili-stats $(DESTDIR)$(SVDIR)/fili-stats/supervise
 
 install-data:
 	install -Dm644 data/fili-stats.desktop $(DESTDIR)$(DATADIR)/applications/fili-stats.desktop
@@ -47,6 +51,8 @@ install-data:
 	cp -r shell/. $(DESTDIR)$(DATADIR)/filigrane/shell/
 
 uninstall:
+	rm -f $(DESTDIR)$(SVDIR)/fili-stats/run $(DESTDIR)$(SVDIR)/fili-stats/finish $(DESTDIR)$(SVDIR)/fili-stats/supervise
+	-rmdir $(DESTDIR)$(SVDIR)/fili-stats
 	rm -f $(DESTDIR)$(BINDIR)/fili-stats $(DESTDIR)$(BINDIR)/fili-stats-window $(DESTDIR)$(BINDIR)/sismographe
 	rm -f $(DESTDIR)$(DATADIR)/applications/fili-stats.desktop $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fili-stats.svg
 	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-stats.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-stats.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-stats.md

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Network counter in the kernel (`fili-stats traffic`, runit service `fili-stats`, optional): UDP and QUIC, short
+  connections and the services of root now have a name instead of "traffic of no known program".
+- A program that works in bursts is described as such ("6 s of CPU every 2 min") instead of by its average.
+- A finding about a local server names the program that loads it ("main client").
+
 ## 0.1.0
 
 - The collector and the command line (`run`, `top`, `series`, `events`, `findings`, `report`, `compare`, `release`,

@@ -46,7 +46,7 @@ fn group_name(g: &Option<GroupId>) -> &str {
 
 fn finding_json(f: &Finding) -> String {
     format!(
-        "{{\"rule\":{},\"severity\":{},\"id\":{},\"name\":{},\"kind\":{},\"since\":{},\"metric\":{},\"message\":{}}}",
+        "{{\"rule\":{},\"severity\":{},\"id\":{},\"name\":{},\"kind\":{},\"since\":{},\"metric\":{},\"client\":{},\"message\":{}}}",
         json_str(f.rule),
         json_str(if f.severity == Severity::Warning { "warning" } else { "notice" }),
         f.group.as_ref().map_or("null".into(), |g| json_str(&format!("{}:{}", g.kind, g.name))),
@@ -54,6 +54,7 @@ fn finding_json(f: &Finding) -> String {
         f.group.as_ref().map_or("null".into(), |g| json_str(Kind::from_code(g.kind).label())),
         f.since,
         json_str(f.metric),
+        f.client.as_ref().map_or("null".into(), |g| json_str(&format!("{}:{}", g.kind, g.name))),
         json_str(&f.message())
     )
 }

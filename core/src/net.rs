@@ -1,6 +1,7 @@
 // Network bytes per process: every TCP socket through netlink sock_diag (tcp_info, no privilege needed), between two
 // samples, then socket inode -> process through /proc/PID/fd. Sockets of other users (root services) are summed per
-// user. Loopback connections are left out. Two things make the sum close to the counters of the interface:
+// user. Loopback connections never count as traffic: they only tell which program asks work of which local server. Two
+// things make the sum close to the counters of the interface:
 //   - the headers: the interface counts whole frames, so each segment adds its Ethernet, IP and TCP headers;
 //   - the closed connections: the kernel announces each one with its final counters (multicast group of sock_diag),
 //     without inode nor user. The cookie of the socket links it to an earlier dump; a connection that lived between two
@@ -13,7 +14,7 @@ const TCPDIAG_GETSOCK: u16 = 18;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
 const INET_DIAG_INFO: u16 = 2;
 const DIAG_MSG_LEN: usize = 72; // struct inet_diag_msg
-const TCP_LISTEN: u32 = 10;
+const TCP_LISTEN: u8 = 10;
 const DESTROY_GROUPS: [libc::c_int; 2] = [1, 3]; // SKNLGRP_INET_TCP_DESTROY, SKNLGRP_INET6_TCP_DESTROY
 // Ethernet (14) + IP (20 or 40) + TCP with the timestamp option (32)
 const HEADERS_V4: u64 = 66;
@@ -29,6 +30,14 @@ pub struct Sock {
     pub uid: u32,
     pub rx: u64,
     pub tx: u64,
+    pub scope: Scope,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scope {
+    Net,
+    Local,       // both ends on this machine (loopback)
+    Listen(u16), // waits for connections on this port
 }
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
@@ -60,7 +69,16 @@ fn parse(buf: &[u8], out: &mut Vec<Sock>) -> Option<()> {
             return None;
         }
         let msg = &buf[o + 16..o + len];
-        if matches!(kind, SOCK_DIAG_BY_FAMILY | TCPDIAG_GETSOCK) && msg.len() >= DIAG_MSG_LEN && !loopback(msg[0], &msg[24..40]) {
+        if matches!(kind, SOCK_DIAG_BY_FAMILY | TCPDIAG_GETSOCK) && msg.len() >= DIAG_MSG_LEN {
+            let scope = if msg[1] == TCP_LISTEN {
+                Scope::Listen(u16::from_be_bytes([msg[4], msg[5]]))
+            } else if loopback(msg[0], &msg[24..40]) {
+                Scope::Local
+            } else {
+                Scope::Net
+            };
+            // The fields of a listening socket mean something else
+            let count = |bytes: u64| if matches!(scope, Scope::Listen(_)) { 0 } else { bytes };
             let (uid, inode) = (u32_at(msg, 64), u32_at(msg, 68));
             let mut a = DIAG_MSG_LEN;
             while a + 4 <= msg.len() {
@@ -80,8 +98,9 @@ fn parse(buf: &[u8], out: &mut Vec<Sock>) -> Option<()> {
                         inode,
                         peer: (msg[24..40].try_into().unwrap(), u16::from_be_bytes([msg[6], msg[7]])),
                         uid,
-                        rx: u64_at(info, 128) + u32_at(info, 140) as u64 * headers,
-                        tx: u64_at(info, 120) + u32_at(info, 136) as u64 * headers,
+                        rx: count(u64_at(info, 128) + u32_at(info, 140) as u64 * headers),
+                        tx: count(u64_at(info, 120) + u32_at(info, 136) as u64 * headers),
+                        scope,
                     });
                 }
                 a += (alen + 3) & !3;
@@ -92,7 +111,7 @@ fn parse(buf: &[u8], out: &mut Vec<Sock>) -> Option<()> {
     Some(())
 }
 
-// All TCP sockets (IPv4 and IPv6) but the listening ones. One dump walks the whole hash table of the kernel (several
+// All TCP sockets (IPv4 and IPv6). One dump walks the whole hash table of the kernel (several
 // milliseconds, even with ten sockets), so this uses the older request TCPDIAG_GETSOCK, which answers for both families
 // at once; SOCK_DIAG_BY_FAMILY would walk it twice.
 pub fn sockets() -> Vec<Sock> {
@@ -108,7 +127,7 @@ pub fn sockets() -> Vec<Sock> {
     req[4..6].copy_from_slice(&TCPDIAG_GETSOCK.to_ne_bytes());
     req[6..8].copy_from_slice(&((libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16).to_ne_bytes());
     req[19] = 1 << (INET_DIAG_INFO - 1);
-    req[68..72].copy_from_slice(&(!(1u32 << TCP_LISTEN)).to_ne_bytes());
+    req[68..72].copy_from_slice(&u32::MAX.to_ne_bytes());
     // SAFETY: a zeroed sockaddr_nl (kernel as destination), buffers owned by this function
     unsafe {
         let mut sa: libc::sockaddr_nl = mem::zeroed();
@@ -262,7 +281,7 @@ mod tests {
     fn sock(cookie: u64, rx: u64, tx: u64) -> Sock {
         let mut ip = [0; 16];
         ip[0] = 93;
-        Sock { cookie, inode: 7, peer: (ip, 443), uid: 1000, rx, tx }
+        Sock { cookie, inode: 7, peer: (ip, 443), uid: 1000, rx, tx, scope: Scope::Net }
     }
 
     #[test]
@@ -272,6 +291,18 @@ mod tests {
         let mut out = Vec::new();
         assert!(parse(&buf, &mut out).is_some());
         assert_eq!(out, vec![sock(1, 500, 20), sock(2, 661, 662)]);
+    }
+
+    #[test]
+    fn tells_local_and_listening_sockets() {
+        let mut local = msg(1, 7, 1000, 500, 20, 0);
+        local[16 + 24] = 127;
+        let mut server = msg(2, 8, 1000, 500, 20, 3);
+        server[16 + 1] = TCP_LISTEN;
+        server[16 + 4..16 + 6].copy_from_slice(&1143u16.to_be_bytes());
+        let mut out = Vec::new();
+        parse(&[local, server].concat(), &mut out);
+        assert_eq!(out.iter().map(|s| (s.scope, s.rx)).collect::<Vec<_>>(), [(Scope::Local, 500), (Scope::Listen(1143), 0)]);
     }
 
     #[test]

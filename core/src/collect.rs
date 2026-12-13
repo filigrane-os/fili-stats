@@ -3,9 +3,10 @@
 // One thread, nice 19, no timer between two samples.
 use crate::{
     machine::{self, Sensors},
-    net::{self, Sock},
+    net::{self, Scope, Sock},
     procs::{self, GroupId, Kind, Proc},
     store::{self, Detail, GroupRow, Machine},
+    traffic::{self, Counter, Entry},
     versions::Versions,
 };
 use std::{
@@ -28,6 +29,8 @@ const CHECK: u64 = 3600;
 // Bytes on the interface before the sockets are read again (the read is the costly part of a sample)
 const NET_MIN: u64 = 256 * 1024;
 const PEERS_MAX: usize = 1024;
+// Bytes between a program and a local server in one keyframe before the link is written
+const LINK_MIN: u64 = 1024;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static FLUSH_NOW: AtomicBool = AtomicBool::new(false);
@@ -63,8 +66,12 @@ struct State {
     socks: HashMap<u64, Sock>,                    // by cookie, at the last dump
     owners: HashMap<u64, Option<(u32, GroupId)>>, // cookie -> process and group (None: searched, not found)
     peers: HashMap<net::Peer, GroupId>,           // last known owner of a remote address, for short connections
+    counter: Option<Counter>,
+    counts: Option<HashMap<u64, (u64, u64)>>, // received and sent by cookie, at the last reading of the counter
+    past: HashMap<u32, GroupId>,              // groups of the processes seen since that reading
     listener: Option<net::Closed>,
-    closed: Vec<Sock>, // final counters of the connections closed since the last dump
+    closed: Vec<Sock>,                        // final counters of the connections closed since the last dump
+    links: BTreeMap<(GroupId, GroupId), u64>, // client, local server -> bytes since the last keyframe
     users: HashMap<u32, String>,
     packages: Versions,
     versions: HashMap<GroupId, String>, // last version written of each live group
@@ -279,36 +286,28 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
     if let Some(l) = &st.listener {
         l.drain(&mut st.closed);
     }
-    // Almost nothing since the last read: the counters of the sockets are cumulative, the next read catches up
+    // Almost nothing since the last read: the counters are cumulative, the next read catches up
     let due = t.saturating_sub(st.last_key) >= KEYFRAME;
     if first || due || st.pending.0 + st.pending.1 >= NET_MIN {
-        let mut socks: HashMap<u64, Sock> = net::sockets().into_iter().map(|s| (s.cookie, s)).collect();
-        find_owners(st, &socks, &procs, &pid_group);
-        let closed = std::mem::take(&mut st.closed);
-        socks.extend(closed.iter().map(|s| (s.cookie, *s)));
-        let (mut sock_rx, mut sock_tx) = (0u64, 0u64);
-        if !first {
-            for s in net::deltas(&st.socks, &socks) {
-                let owner = st.owners.get(&s.cookie).and_then(|o| o.as_ref()).map(|(_, g)| g);
-                // Owner unknown: counted in the other traffic
-                let Some(g) = owner.or_else(|| st.peers.get(&s.peer)) else { continue };
-                let row = rows.entry(g.clone()).or_default();
-                row.rx += s.rx;
-                row.tx += s.tx;
-                sock_rx += s.rx;
-                sock_tx += s.tx;
+        if first || due {
+            st.counter = Counter::open(); // again now and then: it may have been started, or started again
+        }
+        let known = match st.counter.as_ref().and_then(Counter::read) {
+            Some(list) => from_counter(st, &list, first || due, &mut rows, &procs, &pid_group),
+            None => {
+                // What the counter already attributed is not counted twice
+                let fresh = first || st.counts.take().is_some();
+                let sum = from_sockets(st, Some(&mut rows).filter(|_| !fresh), &procs, &pid_group);
+                (!fresh).then_some(sum)
             }
-        }
-        for s in &closed {
-            socks.remove(&s.cookie);
-        }
-        st.owners.retain(|cookie, _| socks.contains_key(cookie));
-        st.socks = socks;
+        };
         let (prx, ptx) = std::mem::take(&mut st.pending);
-        if !first && (prx > sock_rx || ptx > sock_tx) {
+        if let Some((rx, tx)) = known
+            && (prx > rx || ptx > tx)
+        {
             let other = rows.entry(GroupId { kind: Kind::Other.code(), name: "other-traffic".into() }).or_default();
-            other.rx = prx.saturating_sub(sock_rx);
-            other.tx = ptx.saturating_sub(sock_tx);
+            other.rx = prx.saturating_sub(rx);
+            other.tx = ptx.saturating_sub(tx);
         }
     }
 
@@ -363,7 +362,7 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
         }
         for g in st.live.difference(&live) {
             store::line_e(out, t, "end", &format!("{}:{}", g.kind, g.name));
-            rows.insert(g.clone(), GroupRow::default()); // procs 0: the group ended
+            rows.entry(g.clone()).or_default(); // procs 0: the group ended, its last traffic stays
         }
     }
     st.live = live;
@@ -388,9 +387,127 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
     st.written.retain(|g, _| rows.get(g).is_some_and(|r| r.procs > 0));
     if key {
         keyframe(st, &procs, &pid_group, buf, out);
+        for ((client, server), bytes) in std::mem::take(&mut st.links).into_iter().filter(|(_, b)| *b >= LINK_MIN) {
+            let detail = format!("{}:{} {}:{} {bytes}", client.kind, client.name, server.kind, server.name);
+            store::line_e(out, t, "link", &detail);
+        }
         st.last_key = t;
     }
     st.prev = procs;
+    if st.counter.is_some() {
+        st.past.extend(pid_group);
+    }
+}
+
+type Rows = BTreeMap<GroupId, GroupRow>;
+
+// Traffic of each group by the counter in the kernel (traffic.rs): the sum that found its owner, None the first time.
+// The sockets of sock_diag are then only read for what it does not know: the links to local servers, at the keyframes, and
+// the owner of the connections a server accepted.
+fn from_counter(
+    st: &mut State,
+    list: &[(u64, Entry)],
+    links: bool,
+    rows: &mut Rows,
+    procs: &HashMap<u32, Proc>,
+    pid_group: &HashMap<u32, GroupId>,
+) -> Option<(u64, u64)> {
+    owners_by_pid(st, list, pid_group);
+    let news: Vec<(u64, u32, u64, u64)> = match &st.counts {
+        Some(old) => list
+            .iter()
+            .map(|(cookie, e)| (*cookie, e.uid, traffic::delta(old.get(cookie), e)))
+            .filter(|(_, _, (rx, tx))| rx + tx > 0)
+            .map(|(cookie, uid, (rx, tx))| (cookie, uid, rx, tx))
+            .collect(),
+        None => Vec::new(),
+    };
+    let unknown: u64 = news.iter().filter(|n| !st.owners.contains_key(&n.0)).map(|n| n.2 + n.3).sum();
+    if links || unknown >= NET_MIN {
+        from_sockets(st, None, procs, pid_group);
+        owners_by_pid(st, list, pid_group); // it only kept the owners of the sockets it knows
+    }
+    st.past.clear();
+    // SAFETY: getuid has no precondition
+    let me = unsafe { libc::getuid() };
+    let mut sum = (0, 0);
+    for (cookie, uid, rx, tx) in news {
+        let g = match st.owners.get(&cookie) {
+            Some(Some((_, g))) => g.clone(),
+            _ if uid != me => user_group(st, uid),
+            _ => continue, // its program ended before it was seen: in the other traffic
+        };
+        let row = rows.entry(g).or_default();
+        row.rx += rx;
+        row.tx += tx;
+        sum = (sum.0 + rx, sum.1 + tx);
+    }
+    let counts: HashMap<u64, (u64, u64)> = list.iter().map(|(cookie, e)| (*cookie, (e.rx, e.tx))).collect();
+    st.owners.retain(|cookie, _| counts.contains_key(cookie) || st.socks.contains_key(cookie));
+    st.counts.replace(counts).map(|_| sum)
+}
+
+// Owner of the connections by the process that opened them, even when it ended since the last reading
+fn owners_by_pid(st: &mut State, list: &[(u64, Entry)], pid_group: &HashMap<u32, GroupId>) {
+    for (cookie, e) in list.iter().filter(|(_, e)| e.pid != 0) {
+        if let Some(g) = pid_group.get(&e.pid).or_else(|| st.past.get(&e.pid)) {
+            st.owners.insert(*cookie, Some((e.pid, g.clone())));
+        }
+    }
+}
+
+// The TCP sockets by sock_diag: the traffic of each group in `rows` when it is asked for, and always the links between the
+// programs and the local servers
+fn from_sockets(
+    st: &mut State,
+    mut rows: Option<&mut Rows>,
+    procs: &HashMap<u32, Proc>,
+    pid_group: &HashMap<u32, GroupId>,
+) -> (u64, u64) {
+    let first = st.socks.is_empty();
+    let mut socks: HashMap<u64, Sock> = net::sockets().into_iter().map(|s| (s.cookie, s)).collect();
+    find_owners(st, &socks, procs, pid_group);
+    let closed = std::mem::take(&mut st.closed);
+    socks.extend(closed.iter().map(|s| (s.cookie, *s)));
+    let mut sum = (0, 0);
+    if !first {
+        let owner_of = |cookie: &u64| st.owners.get(cookie).and_then(|o| o.as_ref()).map(|(_, g)| g);
+        let servers: HashMap<u16, &GroupId> = socks
+            .values()
+            .filter_map(|s| if let Scope::Listen(port) = s.scope { Some((port, owner_of(&s.cookie)?)) } else { None })
+            .collect();
+        for s in net::deltas(&st.socks, &socks) {
+            let owner = owner_of(&s.cookie);
+            if s.scope != Scope::Net {
+                // Seen from the client: its remote port is the one a server listens on
+                if let (Some(client), Some(server)) = (owner, servers.get(&s.peer.1))
+                    && client != *server
+                    && server.kind != Kind::Users.code()
+                {
+                    *st.links.entry((client.clone(), (*server).clone())).or_default() += s.rx + s.tx;
+                }
+                continue;
+            }
+            let Some(rows) = &mut rows else { continue };
+            // Owner unknown: counted in the other traffic
+            let Some(g) = owner.or_else(|| st.peers.get(&s.peer)) else { continue };
+            let row = rows.entry(g.clone()).or_default();
+            row.rx += s.rx;
+            row.tx += s.tx;
+            sum = (sum.0 + s.rx, sum.1 + s.tx);
+        }
+    }
+    for s in &closed {
+        socks.remove(&s.cookie);
+    }
+    st.owners.retain(|cookie, _| socks.contains_key(cookie) || st.counts.as_ref().is_some_and(|c| c.contains_key(cookie)));
+    st.socks = socks;
+    sum
+}
+
+fn user_group(st: &mut State, uid: u32) -> GroupId {
+    let name = st.users.entry(uid).or_insert_with(|| net::user_name(uid)).clone();
+    GroupId { kind: Kind::Users.code(), name }
 }
 
 // Process and group of the sockets seen for the first time
@@ -420,10 +537,11 @@ fn find_owners(st: &mut State, socks: &HashMap<u64, Sock>, procs: &HashMap<u32, 
         let owner = if s.uid == me {
             pids.get(&s.inode).and_then(|pid| Some((*pid, pid_group.get(pid)?.clone())))
         } else {
-            let name = st.users.entry(s.uid).or_insert_with(|| net::user_name(s.uid)).clone();
-            Some((0, GroupId { kind: Kind::Users.code(), name }))
+            Some((0, user_group(st, s.uid)))
         };
-        if let Some((_, g)) = &owner {
+        if s.scope == Scope::Net
+            && let Some((_, g)) = &owner
+        {
             st.peers.insert(s.peer, g.clone());
         }
         // Not found (closed already, or held by a process we cannot read): never searched again
