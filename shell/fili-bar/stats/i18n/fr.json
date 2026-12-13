@@ -1,0 +1,20 @@
+{
+  "%1 GiB": "%1 Gio",
+  "%1 MiB": "%1 Mio",
+  "%1 things use too much": "%1 consommations excessives",
+  "1 thing uses too much": "1 consommation excessive",
+  "LAST HOUR": "DERNIÈRE HEURE",
+  "Memory": "Mémoire",
+  "Network": "Réseau",
+  "Nothing uses too much": "Rien ne consomme trop",
+  "Open Sismographe": "Ouvrir Sismographe",
+  "Open the findings": "Ouvrir les constats",
+  "PROCESSOR, % OF ONE CORE": "PROCESSEUR, % D’UN CŒUR",
+  "Processor": "Processeur",
+  "Reading the measures…": "Lecture des mesures…",
+  "The measures could not be read": "Les mesures n’ont pas pu être lues",
+  "The whole computer": "Tout l’ordinateur",
+  "USES TOO MUCH": "CONSOMME TROP",
+  "click: the last hour · right click: menu": "clic : la dernière heure · clic droit : menu",
+  "No measure in the last hour yet": "Pas encore de mesure dans la dernière heure"
+}

@@ -1,0 +1,138 @@
+{
+  "v": 1,
+  "app_id": "fili-stats",
+  "name": "Sismographe",
+  "program": "fili-stats",
+  "ctl": "fili-stats ctl --pid %pid",
+  "commands": [
+    {
+      "verb": "action",
+      "args": "NAME [ARG]",
+      "summary": "Run a command of the window (the same names as its menu)",
+      "reads": false
+    },
+    {
+      "verb": "state",
+      "summary": "JSON of the state of the window",
+      "reads": true
+    },
+    {
+      "verb": "actions",
+      "summary": "JSON list of the action names",
+      "reads": true
+    }
+  ],
+  "actions": [
+    {
+      "name": "about",
+      "label": "About Sismographe"
+    },
+    {
+      "name": "overview",
+      "label": "Overview",
+      "keys": "Ctrl+1"
+    },
+    {
+      "name": "applications",
+      "label": "Applications",
+      "keys": "Ctrl+2"
+    },
+    {
+      "name": "services",
+      "label": "Services",
+      "keys": "Ctrl+3"
+    },
+    {
+      "name": "network",
+      "label": "Network",
+      "keys": "Ctrl+4"
+    },
+    {
+      "name": "findings",
+      "label": "Findings",
+      "keys": "Ctrl+5"
+    },
+    {
+      "name": "reports",
+      "label": "Reports",
+      "keys": "Ctrl+6"
+    },
+    {
+      "name": "hour",
+      "label": "Last Hour",
+      "keys": "Alt+1"
+    },
+    {
+      "name": "day",
+      "label": "Last 24 Hours",
+      "keys": "Alt+2"
+    },
+    {
+      "name": "week",
+      "label": "Last 7 Days",
+      "keys": "Alt+3"
+    },
+    {
+      "name": "month",
+      "label": "Last 30 Days",
+      "keys": "Alt+4"
+    },
+    {
+      "name": "refresh",
+      "label": "Read the Measures Again",
+      "keys": "Ctrl+R"
+    },
+    {
+      "name": "search",
+      "label": "Search",
+      "keys": "Ctrl+F"
+    },
+    {
+      "name": "back",
+      "label": "Back",
+      "keys": "Alt+Left"
+    },
+    {
+      "name": "start-collector",
+      "label": "Start Measuring"
+    },
+    {
+      "name": "toggle-sidebar",
+      "label": "Show Sidebar",
+      "keys": "Ctrl+B"
+    },
+    {
+      "name": "toggle-header",
+      "label": "Show Header"
+    },
+    {
+      "name": "toggle-footer",
+      "label": "Show Status Bar"
+    },
+    {
+      "name": "attention"
+    },
+    {
+      "name": "attention-clear"
+    },
+    {
+      "name": "debug",
+      "label": "Debug Logs",
+      "keys": "Ctrl+Shift+L"
+    },
+    {
+      "name": "toggle-window-buttons",
+      "label": "Show Window Buttons"
+    },
+    {
+      "name": "window-actions",
+      "label": "Window Actions…",
+      "keys": "Ctrl+Shift+W"
+    },
+    {
+      "name": "close",
+      "label": "Close Window",
+      "keys": "Ctrl+W"
+    }
+  ]
+}

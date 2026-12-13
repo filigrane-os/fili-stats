@@ -1,0 +1,16 @@
+[package]
+name = "fili-stats-core"
+version = "0.1.0"
+edition = "2024"
+description = "Sismographe (fili-stats): the collector, the history and its analysis, without Qt"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "fili_stats"
+
+[[bin]]
+name = "fili-stats"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"

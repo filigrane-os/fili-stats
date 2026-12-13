@@ -1,0 +1,143 @@
+{
+ "name": "Sismographe",
+ "app": [
+  {
+   "label": "About Sismographe",
+   "exec": "fili-stats ctl --pid %pid action about"
+  }
+ ],
+ "window": [
+  {
+   "label": "Window Actions…",
+   "exec": "fili-stats ctl --pid %pid action window-actions",
+   "keys": "Ctrl+Shift+W"
+  },
+  {
+   "label": "Show Window Buttons",
+   "exec": "fili-stats ctl --pid %pid action toggle-window-buttons"
+  },
+  {
+   "label": "Show Header",
+   "exec": "fili-stats ctl --pid %pid action toggle-header"
+  },
+  {
+   "label": "Show Status Bar",
+   "exec": "fili-stats ctl --pid %pid action toggle-footer"
+  }
+ ],
+ "menus": [
+  {
+   "label": "File",
+   "children": [
+    {
+     "label": "Start Measuring",
+     "exec": "fili-stats ctl --pid %pid action start-collector"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Close Window",
+     "exec": "fili-stats ctl --pid %pid action close",
+     "keys": "Ctrl+W"
+    }
+   ]
+  },
+  {
+   "label": "Edit",
+   "children": [
+    {
+     "label": "Search",
+     "exec": "fili-stats ctl --pid %pid action search",
+     "keys": "Ctrl+F"
+    }
+   ]
+  },
+  {
+   "label": "View",
+   "children": [
+    {
+     "label": "Overview",
+     "exec": "fili-stats ctl --pid %pid action overview",
+     "keys": "Ctrl+1"
+    },
+    {
+     "label": "Applications",
+     "exec": "fili-stats ctl --pid %pid action applications",
+     "keys": "Ctrl+2"
+    },
+    {
+     "label": "Services",
+     "exec": "fili-stats ctl --pid %pid action services",
+     "keys": "Ctrl+3"
+    },
+    {
+     "label": "Network",
+     "exec": "fili-stats ctl --pid %pid action network",
+     "keys": "Ctrl+4"
+    },
+    {
+     "label": "Findings",
+     "exec": "fili-stats ctl --pid %pid action findings",
+     "keys": "Ctrl+5"
+    },
+    {
+     "label": "Reports",
+     "exec": "fili-stats ctl --pid %pid action reports",
+     "keys": "Ctrl+6"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Back",
+     "exec": "fili-stats ctl --pid %pid action back",
+     "keys": "Alt+Left"
+    },
+    {
+     "label": "Read the Measures Again",
+     "exec": "fili-stats ctl --pid %pid action refresh",
+     "keys": "Ctrl+R"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Show Sidebar",
+     "exec": "fili-stats ctl --pid %pid action toggle-sidebar",
+     "keys": "Ctrl+B"
+    },
+    {
+     "label": "Debug Logs",
+     "exec": "fili-stats ctl --pid %pid action debug",
+     "keys": "Ctrl+Shift+L"
+    }
+   ]
+  },
+  {
+   "label": "Period",
+   "children": [
+    {
+     "label": "Last Hour",
+     "exec": "fili-stats ctl --pid %pid action hour",
+     "keys": "Alt+1"
+    },
+    {
+     "label": "Last 24 Hours",
+     "exec": "fili-stats ctl --pid %pid action day",
+     "keys": "Alt+2"
+    },
+    {
+     "label": "Last 7 Days",
+     "exec": "fili-stats ctl --pid %pid action week",
+     "keys": "Alt+3"
+    },
+    {
+     "label": "Last 30 Days",
+     "exec": "fili-stats ctl --pid %pid action month",
+     "keys": "Alt+4"
+    }
+   ]
+  }
+ ]
+}

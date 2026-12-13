@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Sismographe
+GenericName=Resource history
+GenericName[fr]=Historique des ressources
+Comment=What each application uses over time: processor, memory, network, disk
+Comment[fr]=Ce que consomme chaque application au fil du temps : processeur, mémoire, réseau, disque
+Exec=fili-stats
+Icon=fili-stats
+Keywords=statistics;resources;cpu;memory;network;monitor;sismographe;statistiques;ressources;processeur;mémoire;réseau;consommation;
+Categories=System;Monitor;
+Terminal=false
+StartupWMClass=fili-stats

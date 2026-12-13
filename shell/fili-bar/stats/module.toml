@@ -1,0 +1,8 @@
+# fili-bar module manifest (see docs/bar.md)
+title = "Sismographe"
+description = "The last hour of the computer and what uses too much (fili-stats)"
+side = "right"
+order = 39
+group = "system"
+# In the drawer, in the bar only while an application uses too much
+tray = "idle"

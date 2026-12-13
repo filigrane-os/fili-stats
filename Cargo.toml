@@ -1,0 +1,47 @@
+# Two programs: `fili-stats` (core/: the collector and the command line, no Qt, so that the process that runs all day stays
+# near 3 MiB) and `fili-stats-window` (here: the window, Qt Quick), which reads the same files through the same library.
+[workspace]
+members = [".", "core"]
+
+[package]
+name = "fili-stats"
+version = "0.1.0"
+edition = "2024"
+description = "Sismographe (fili-stats): what every application and service uses, over time"
+license = "GPL-3.0-or-later"
+build = "build.rs"
+
+[[bin]]
+name = "fili-stats-window"
+path = "src/main.rs"
+
+[dependencies]
+fili-stats-core = { path = "core" }
+cxx = "1.0.205"
+cxx-qt = "0.10.0"
+cxx-qt-lib = { version = "0.10.0", features = ["qt_gui", "qt_qml"] }
+fili-ui = { git = "https://github.com/filigrane-os/fili-ui", tag = "v0.34.0" }
+env_logger = { version = "0.11", default-features = false }
+libc = "0.2.191"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# `make dev`: no link-time optimisation, several code generation units and incremental compilation
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
+debug = 0
+
+[build-dependencies]
+cxx-qt-build = "0.10.0"
