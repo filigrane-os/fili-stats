@@ -266,30 +266,42 @@ pub fn load(dir: &Path, from: u64, to: u64) -> History {
     w.into_inner().h
 }
 
-// The longest run of buckets of the last day where `test` holds, the most recent of equal ones:
+// Still going: the last bucket is partial, and one may be a pause
+fn going(end: u64, to: u64) -> bool {
+    end + 2 * BUCKET >= to
+}
+
+// The run of buckets of the last day where `test` holds, `min` awake seconds at least: the one still going, else the
+// longest, the most recent of equal ones. One bucket that fails (a pause, a restart of the collector) does not end it.
 // (start, awake seconds, sum of `value`, end)
 fn longest_run(
     b: &[Bucket],
     to: u64,
+    min: f64,
     test: impl Fn(&Bucket) -> bool,
     value: impl Fn(&Bucket) -> f64,
 ) -> Option<(u64, f64, f64, u64)> {
     let mut best: Option<(u64, f64, f64, u64)> = None;
     let mut cur: Option<(u64, f64, f64, u64)> = None;
+    let mut dip: Option<(f64, f64)> = None;
     for x in b.iter().filter(|x| x.t + DAY >= to && x.secs > 0.0) {
         if !test(x) {
-            cur = None;
+            // A second one in a row ends the run
+            if dip.replace((x.secs, value(x))).is_some() {
+                cur = None;
+            }
             continue;
         }
+        let (secs, sum) = dip.take().filter(|_| cur.is_some()).unwrap_or_default();
         let c = cur.get_or_insert((x.t - BUCKET, 0.0, 0.0, x.t));
-        c.1 += x.secs;
-        c.2 += value(x);
+        c.1 += x.secs + secs;
+        c.2 += value(x) + sum;
         c.3 = x.t;
         if best.is_none_or(|b| c.1 >= b.1) {
             best = Some(*c);
         }
     }
-    best
+    cur.filter(|c| c.1 >= min && going(c.3, to)).or(best.filter(|b| b.1 >= min))
 }
 
 fn minutes(s: f64) -> String {
@@ -363,8 +375,8 @@ pub fn findings(h: &History) -> Vec<Finding> {
         }
         // busy: a whole core is a loop, a tenth of one for an hour is only worth a line
         let share = |x: f64| move |b: &Bucket| b.bg / b.secs >= x;
-        let loops = longest_run(&g.buckets, h.to, share(0.8), |b| b.bg).filter(|r| r.1 >= 1200.0);
-        let steady = longest_run(&g.buckets, h.to, share(0.1), |b| b.bg).filter(|r| r.1 >= HOUR);
+        let loops = longest_run(&g.buckets, h.to, 1200.0, share(0.8), |b| b.bg);
+        let steady = longest_run(&g.buckets, h.to, HOUR, share(0.1), |b| b.bg);
         let bursts = bursts(&g.beats);
         if let Some((_, one, period, since)) = bursts
             && loops.is_none()
@@ -374,7 +386,7 @@ pub fn findings(h: &History) -> Vec<Finding> {
         }
         // The bursts say more than their average
         if let Some((since, secs, cpu, end)) = loops.or(steady.filter(|_| bursts.is_none())) {
-            let on = end + 2 * BUCKET >= h.to;
+            let on = going(end, h.to);
             let severity = if loops.is_some() && on { Severity::Warning } else { Severity::Notice };
             let args = [format!("{:.0}", cpu / secs * 100.0), minutes(secs)];
             let message = if on {
@@ -557,6 +569,24 @@ mod tests {
     }
     fn keys(own: impl Fn(u64) -> f64, procs: impl Fn(u64) -> f64) -> Vec<Key> {
         (0..48).map(|i| Key { t: TO - (47 - i) * 600, own: own(i), procs: procs(i), span: 600.0, ..Default::default() }).collect()
+    }
+
+    #[test]
+    fn a_run_survives_one_pause_and_the_current_one_wins() {
+        let day = |busy: &dyn Fn(u64) -> bool| -> Vec<Bucket> {
+            (1..=100)
+                .map(|i| Bucket { t: i * BUCKET, secs: 300.0, bg: if busy(i) { 60.0 } else { 0.0 }, ..Default::default() })
+                .collect()
+        };
+        let run = |b: &[Bucket]| longest_run(b, 100 * BUCKET, HOUR, |b| b.bg / b.secs >= 0.1, |b| b.bg).unwrap();
+        // One bucket missing in the middle: counted in
+        let r = run(&day(&|i| i > 60 && i != 80));
+        assert_eq!((r.0, r.1, r.3), (60 * BUCKET, 12000.0, 100 * BUCKET));
+        // Two: the run still going comes before a longer one that is over
+        let r = run(&day(&|i| i <= 60 || i > 80));
+        assert_eq!((r.0, r.3), (80 * BUCKET, 100 * BUCKET));
+        // Too short to tell: the longest
+        assert_eq!(run(&day(&|i| i <= 60 || i > 95)).3, 60 * BUCKET);
     }
 
     #[test]
