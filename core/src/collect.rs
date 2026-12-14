@@ -417,7 +417,7 @@ fn from_counter(
     procs: &HashMap<u32, Proc>,
     pid_group: &HashMap<u32, GroupId>,
 ) -> Option<(u64, u64)> {
-    owners_by_pid(st, list, pid_group);
+    owners_by_pid(st, list, procs, pid_group);
     let news: Vec<(u64, &Entry, u64, u64)> = match &st.counts {
         Some(old) => list
             .iter()
@@ -430,7 +430,7 @@ fn from_counter(
     let unknown: u64 = news.iter().filter(|n| !st.owners.contains_key(&n.0)).map(|n| n.2 + n.3).sum();
     if links || unknown >= NET_MIN {
         from_sockets(st, None, procs, pid_group);
-        owners_by_pid(st, list, pid_group); // it only kept the owners of the sockets it knows
+        owners_by_pid(st, list, procs, pid_group); // it only kept the owners of the sockets it knows
     }
     st.past.clear();
     // SAFETY: getuid has no precondition
@@ -439,8 +439,6 @@ fn from_counter(
     for (cookie, e, rx, tx) in news {
         let g = match st.owners.get(&cookie) {
             Some(Some((_, g))) => g.clone(),
-            // Started and ended between two samples: the name the kernel kept
-            _ if let Some(name) = e.program() => GroupId { kind: Kind::App.code(), name },
             _ if e.uid != me => user_group(st, e.uid),
             _ => continue, // accepted by a server that is gone, or older than the counter: in the other traffic
         };
@@ -454,11 +452,17 @@ fn from_counter(
     st.counts.replace(counts).map(|_| sum)
 }
 
-// Owner of the connections by the process that opened them, even when it ended since the last reading
-fn owners_by_pid(st: &mut State, list: &[(u64, Entry)], pid_group: &HashMap<u32, GroupId>) {
+// Owner of the connections by the process that opened them, even when it ended since the last reading, or was never seen: the
+// kernel kept its name and its parents. Found once: the number of an ended process is given again to another one
+fn owners_by_pid(st: &mut State, list: &[(u64, Entry)], procs: &HashMap<u32, Proc>, pid_group: &HashMap<u32, GroupId>) {
     for (cookie, e) in list.iter().filter(|(_, e)| e.pid != 0) {
-        if let Some(g) = pid_group.get(&e.pid).or_else(|| st.past.get(&e.pid)) {
-            st.owners.insert(*cookie, Some((e.pid, g.clone())));
+        if matches!(st.owners.get(cookie), Some(Some(_))) {
+            continue;
+        }
+        let seen = pid_group.get(&e.pid).or_else(|| st.past.get(&e.pid)).cloned();
+        let g = seen.or_else(|| e.program().map(|name| procs::group_of_ended(&name, &e.parents, procs)));
+        if let Some(g) = g {
+            st.owners.insert(*cookie, Some((e.pid, g)));
         }
     }
 }

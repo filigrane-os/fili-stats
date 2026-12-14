@@ -317,6 +317,27 @@ pub fn group_of(pid: u32, procs: &HashMap<u32, Proc>, names: &mut HashMap<(u32, 
     gid(kind, name_of(chain[from.min(chain.len() - 1)], names))
 }
 
+// Group of a program that has ended, by the name the kernel kept and its parents, the closest first: the same as if it were
+// still there below the closest one that is
+pub fn group_of_ended(name: &str, parents: &[u32], procs: &HashMap<u32, Proc>) -> GroupId {
+    let alone = || GroupId { kind: Kind::App.code(), name: name.into() };
+    let Some(&parent) = parents.iter().find(|p| **p > 1 && procs.contains_key(p)) else { return alone() };
+    let mut names = HashMap::new();
+    // Started by the multiplexer itself, without a shell: its own work, not a command of the user
+    if parents[0] == parent && TERMINALS.contains(&procs[&parent].comm.as_str()) {
+        return group_of(parent, procs, &mut names);
+    }
+    // Only its ancestors matter
+    const ENDED: u32 = u32::MAX;
+    let mut chain = HashMap::from([(ENDED, Proc { ppid: parent, comm: name.into(), ..Default::default() })]);
+    let mut cur = parent;
+    while let Some(p) = procs.get(&cur).filter(|_| !chain.contains_key(&cur)) {
+        chain.insert(cur, p.clone());
+        cur = p.ppid;
+    }
+    group_of(ENDED, &chain, &mut names)
+}
+
 // Keyframe detail of one process (every 10 minutes): swap, anonymous memory (RssAnon: what the process
 // allocated itself, so shared pages are not counted once per process; PSS would be exact but costs 4 times the rest), descriptors, GPU time, CPU slices of all threads
 #[derive(Default, Clone, Copy, Debug)]
@@ -419,6 +440,28 @@ mod tests {
             Some("webapp-notify")
         );
         assert_eq!(script_program("FOO=1 /usr/bin/fili-file spare auto").as_deref(), Some("fili-file"));
+    }
+
+    #[test]
+    fn an_ended_program_belongs_to_the_one_behind_it() {
+        let procs = HashMap::from([
+            (1, p(0, "runit")),
+            (10, p(1, "herdr")),
+            (11, p(10, "zsh")),
+            (12, p(11, "claude")),
+            (20, p(1, "runsvdir")),
+            (30, p(1, "updater")),
+        ]);
+        let group = |name: &str, parents: &[u32]| {
+            let g = group_of_ended(name, parents, &procs);
+            format!("{} {}", g.kind, g.name)
+        };
+        assert_eq!(group("curl", &[10, 1, 0]), "a herdr"); // started by the multiplexer itself
+        assert_eq!(group("curl", &[11, 10, 1]), "t curl"); // typed in its shell
+        assert_eq!(group("ssh", &[900, 901, 12, 11, 10, 1]), "t claude"); // git and its shell have ended too
+        assert_eq!(group("curl", &[902, 30, 1]), "a updater");
+        assert_eq!(group("curl", &[903, 1, 0, 0, 0, 0]), "a curl");
+        assert_eq!(group("curl", &[0; 6]), "a curl");
     }
 
     #[test]

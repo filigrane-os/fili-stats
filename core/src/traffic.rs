@@ -4,6 +4,7 @@
 // port and no content is kept. The map is readable by everyone through bpffs, the collector opens it read only. Without it the
 // collector falls back on the TCP counters of sock_diag (net.rs).
 // The programs are written as instructions below: no compiler, no library, nothing to parse at run time.
+use crate::btf;
 use std::{
     ffi::CString,
     fs, io, mem,
@@ -28,7 +29,9 @@ pub struct Entry {
     pub pid: u32, // process that opened it; 0: accepted by a server, or opened before the counter
     pub uid: u32,
     pub comm: [u8; 16], // name of that program when it opened it: still known once it has ended; empty with pid 0
+    pub parents: [u32; PARENTS], // its parent, the parent of that one...: who is behind a `curl` that has ended. 0: none
 }
+pub const PARENTS: usize = 6;
 impl Entry {
     pub fn program(&self) -> Option<String> {
         let end = self.comm.iter().position(|&b| b == 0).unwrap_or(self.comm.len());
@@ -127,15 +130,19 @@ const UPDATE: i32 = 2;
 const CURRENT_PID: i32 = 14;
 const CURRENT_UID: i32 = 15;
 const CURRENT_COMM: i32 = 16;
+const CURRENT_TASK: i32 = 35;
+const READ_KERNEL: i32 = 113;
 const SOCKET_COOKIE: i32 = 46;
 const SOCKET_UID: i32 = 47;
 
-// Stack of every program: the key at -8, a value at -48
+// Stack of every program: the key at -8, a value at -72, a task at -80
 const KEY: i16 = -8;
-const NEW: i16 = -48;
+const NEW: i16 = -72;
 const NEW_PID: i16 = NEW + 16;
 const NEW_UID: i16 = NEW + 20;
 const NEW_COMM: i16 = NEW + 24;
+const NEW_PARENTS: i16 = NEW + 40;
+const TASK: i16 = -80;
 
 // r1 = the map, r2 = the key
 fn map_and_key(map: RawFd) -> [u64; 4] {
@@ -171,6 +178,7 @@ fn count(map: RawFd, field: i16) -> Vec<u64> {
     // First packet of a socket that was not seen at its creation
     c.extend([mov(1, 6), call(SOCKET_UID), store32(10, NEW_UID, 0), mov_imm(1, 0), store32(10, NEW_PID, 1)]);
     c.extend([zero64(10, NEW), zero64(10, NEW + 8), zero64(10, NEW_COMM), zero64(10, NEW_COMM + 8)]);
+    c.extend(no_parents());
     c.extend(map_and_key(map));
     c.extend([mov(3, 10), add_imm(3, NEW as i32), mov_imm(4, 1), call(UPDATE)]); // 1: only if it is still absent
     c.extend(map_and_key(map));
@@ -182,12 +190,30 @@ fn count(map: RawFd, field: i16) -> Vec<u64> {
     finish(c, &to_end)
 }
 
-// One new socket: who opens it
-fn created(map: RawFd) -> Vec<u64> {
+fn no_parents() -> [u64; PARENTS / 2] {
+    std::array::from_fn(|i| zero64(10, NEW_PARENTS + 8 * i as i16))
+}
+
+// Copies `size` bytes of the kernel, at r7 + `from`, to the stack at `to`; zeroes when it cannot
+fn read_kernel(to: i16, size: i32, from: u32) -> [u64; 6] {
+    [mov(1, 10), add_imm(1, to as i32), mov_imm(2, size), mov(3, 7), add_imm(3, from as i32), call(READ_KERNEL)]
+}
+
+// One new socket: who opens it, and from which programs when the place of the fields in the kernel is known
+fn created(map: RawFd, task: Option<btf::Task>) -> Vec<u64> {
     let mut c = vec![call(SOCKET_COOKIE), store64(10, KEY, 0)];
     c.extend([call(CURRENT_PID), op(0x77, 0, 0, 0, 32), store32(10, NEW_PID, 0)]);
     c.extend([call(CURRENT_UID), store32(10, NEW_UID, 0), zero64(10, NEW), zero64(10, NEW + 8)]);
     c.extend([mov(1, 10), add_imm(1, NEW_COMM as i32), mov_imm(2, 16), call(CURRENT_COMM)]);
+    c.extend(no_parents());
+    if let Some(task) = task {
+        c.extend([call(CURRENT_TASK), mov(7, 0)]);
+        for i in 0..PARENTS as i16 {
+            c.extend(read_kernel(TASK, 8, task.parent));
+            c.push(op(0x79, 7, 10, TASK, 0)); // r7 = the parent
+            c.extend(read_kernel(NEW_PARENTS + 4 * i, 4, task.pid));
+        }
+    }
     c.extend(map_and_key(map));
     c.extend([mov(3, 10), add_imm(3, NEW as i32), mov_imm(4, 0), call(UPDATE)]);
     finish(c, &[])
@@ -262,7 +288,16 @@ fn attach() -> io::Result<()> {
         step(name, link.and_then(|l| pin(&l, &format!("{DIR}/{name}"))))
     };
     // The owner first: without it (kernel before 6.10) the bytes still count, /proc finds the owners
-    if let Err(e) = link("created", PROG_SOCK, SOCK_CREATE, created(fd)) {
+    let task = btf::task();
+    let first = link("created", PROG_SOCK, SOCK_CREATE, created(fd, task));
+    let made = match first {
+        Err(e) if task.is_some() => {
+            eprintln!("fili-stats traffic: without the parents: {e}");
+            link("created", PROG_SOCK, SOCK_CREATE, created(fd, None))
+        }
+        r => r,
+    };
+    if let Err(e) = made {
         eprintln!("fili-stats traffic: {e}");
     }
     link("received", PROG_SKB, INGRESS, count(fd, 0))?;
@@ -337,9 +372,17 @@ pub fn command(args: &[String]) -> i32 {
         Some("show") => match Counter::open().and_then(|c| c.read()) {
             Some(mut list) => {
                 list.sort_by_key(|(_, e)| std::cmp::Reverse(e.rx + e.tx));
-                println!("{:>14} {:>14} {:>8} {:>6}  {}", "RECEIVED", "SENT", "PID", "USER", "PROGRAM");
+                println!("{:>14} {:>14} {:>8} {:>6}  {}", "RECEIVED", "SENT", "PID", "USER", "PROGRAM [PARENTS]");
                 for (_, e) in list.iter().filter(|(_, e)| e.rx + e.tx > 0) {
-                    println!("{:>14} {:>14} {:>8} {:>6}  {}", e.rx, e.tx, e.pid, e.uid, e.program().unwrap_or_default());
+                    println!(
+                        "{:>14} {:>14} {:>8} {:>6}  {} {:?}",
+                        e.rx,
+                        e.tx,
+                        e.pid,
+                        e.uid,
+                        e.program().unwrap_or_default(),
+                        e.parents
+                    );
                 }
                 Ok(())
             }
@@ -372,7 +415,7 @@ mod tests {
 
     #[test]
     fn every_jump_lands_on_the_end() {
-        for code in [count(3, 0), created(3)] {
+        for code in [count(3, 0), created(3, None), created(3, Some(btf::Task { parent: 1, pid: 2 }))] {
             let end = code.len() - 2;
             assert_eq!(code[end..], [mov_imm(0, 1), EXIT]);
             for (i, c) in code.iter().enumerate().filter(|(_, c)| *c & 0xff == 0x15) {
