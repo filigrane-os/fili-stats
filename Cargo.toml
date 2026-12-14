@@ -5,7 +5,7 @@ members = [".", "core"]
 
 [package]
 name = "fili-stats"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Sismographe (fili-stats): what every application and service uses, over time"
 license = "GPL-3.0-or-later"

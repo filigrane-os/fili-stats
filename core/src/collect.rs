@@ -107,8 +107,11 @@ pub fn run() -> i32 {
     }
     let _ = lock.set_len(0);
     let _ = (&lock).write_all(format!("{}\n", std::process::id()).as_bytes());
-    // SAFETY: plain signal handlers that only store to atomics; nice has no precondition
+    // SAFETY: plain signal handlers that only store to atomics; nice and mallopt have no precondition
     unsafe {
+        // Large blocks (the list of the sockets, every sample) go back to the system: by default glibc raises this limit once
+        // one is freed, then keeps them in the heap for good
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
         for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
             libc::signal(s, on_stop as *const () as libc::sighandler_t);
         }
