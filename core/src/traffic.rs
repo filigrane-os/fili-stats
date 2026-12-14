@@ -16,7 +16,7 @@ const BPFFS: &str = "/sys/fs/bpf";
 const CGROUP: &str = "/sys/fs/cgroup";
 const DIR: &str = "/sys/fs/bpf/fili-stats";
 // The name carries the layout of Entry: a collector older or newer than the counter does not misread it
-const MAP: &str = "/sys/fs/bpf/fili-stats/sockets-1";
+const MAP: &str = "/sys/fs/bpf/fili-stats/sockets-2";
 const ENTRIES: u32 = 8192;
 
 // What the map holds for one socket, under its cookie (the same as in sock_diag)
@@ -27,6 +27,13 @@ pub struct Entry {
     pub tx: u64,
     pub pid: u32, // process that opened it; 0: accepted by a server, or opened before the counter
     pub uid: u32,
+    pub comm: [u8; 16], // name of that program when it opened it: still known once it has ended; empty with pid 0
+}
+impl Entry {
+    pub fn program(&self) -> Option<String> {
+        let end = self.comm.iter().position(|&b| b == 0).unwrap_or(self.comm.len());
+        (end > 0).then(|| crate::procs::clean(&String::from_utf8_lossy(&self.comm[..end])))
+    }
 }
 const VALUE: usize = mem::size_of::<Entry>();
 
@@ -119,14 +126,16 @@ const LOOKUP: i32 = 1;
 const UPDATE: i32 = 2;
 const CURRENT_PID: i32 = 14;
 const CURRENT_UID: i32 = 15;
+const CURRENT_COMM: i32 = 16;
 const SOCKET_COOKIE: i32 = 46;
 const SOCKET_UID: i32 = 47;
 
-// Stack of every program: the key at -8, a value at -32
+// Stack of every program: the key at -8, a value at -48
 const KEY: i16 = -8;
-const NEW: i16 = -32;
+const NEW: i16 = -48;
 const NEW_PID: i16 = NEW + 16;
 const NEW_UID: i16 = NEW + 20;
+const NEW_COMM: i16 = NEW + 24;
 
 // r1 = the map, r2 = the key
 fn map_and_key(map: RawFd) -> [u64; 4] {
@@ -161,7 +170,7 @@ fn count(map: RawFd, field: i16) -> Vec<u64> {
     c.push(op(0x55, 0, 0, 0, 0));
     // First packet of a socket that was not seen at its creation
     c.extend([mov(1, 6), call(SOCKET_UID), store32(10, NEW_UID, 0), mov_imm(1, 0), store32(10, NEW_PID, 1)]);
-    c.extend([zero64(10, NEW), zero64(10, NEW + 8)]);
+    c.extend([zero64(10, NEW), zero64(10, NEW + 8), zero64(10, NEW_COMM), zero64(10, NEW_COMM + 8)]);
     c.extend(map_and_key(map));
     c.extend([mov(3, 10), add_imm(3, NEW as i32), mov_imm(4, 1), call(UPDATE)]); // 1: only if it is still absent
     c.extend(map_and_key(map));
@@ -178,6 +187,7 @@ fn created(map: RawFd) -> Vec<u64> {
     let mut c = vec![call(SOCKET_COOKIE), store64(10, KEY, 0)];
     c.extend([call(CURRENT_PID), op(0x77, 0, 0, 0, 32), store32(10, NEW_PID, 0)]);
     c.extend([call(CURRENT_UID), store32(10, NEW_UID, 0), zero64(10, NEW), zero64(10, NEW + 8)]);
+    c.extend([mov(1, 10), add_imm(1, NEW_COMM as i32), mov_imm(2, 16), call(CURRENT_COMM)]);
     c.extend(map_and_key(map));
     c.extend([mov(3, 10), add_imm(3, NEW as i32), mov_imm(4, 0), call(UPDATE)]);
     finish(c, &[])
@@ -327,9 +337,9 @@ pub fn command(args: &[String]) -> i32 {
         Some("show") => match Counter::open().and_then(|c| c.read()) {
             Some(mut list) => {
                 list.sort_by_key(|(_, e)| std::cmp::Reverse(e.rx + e.tx));
-                println!("{:>14} {:>14} {:>8} {:>6}", "RECEIVED", "SENT", "PID", "USER");
+                println!("{:>14} {:>14} {:>8} {:>6}  {}", "RECEIVED", "SENT", "PID", "USER", "PROGRAM");
                 for (_, e) in list.iter().filter(|(_, e)| e.rx + e.tx > 0) {
-                    println!("{:>14} {:>14} {:>8} {:>6}", e.rx, e.tx, e.pid, e.uid);
+                    println!("{:>14} {:>14} {:>8} {:>6}  {}", e.rx, e.tx, e.pid, e.uid, e.program().unwrap_or_default());
                 }
                 Ok(())
             }
@@ -369,6 +379,16 @@ mod tests {
                 assert_eq!(i + 1 + (c >> 16 & 0xffff) as usize, end);
             }
         }
+    }
+
+    #[test]
+    fn the_name_of_an_ended_program_is_read() {
+        let mut e = Entry::default();
+        assert_eq!(e.program(), None);
+        e.comm[..8].copy_from_slice(b"git push");
+        assert_eq!(e.program().as_deref(), Some("git_push"));
+        e.comm = *b"git-remote-https"; // no final zero: never read past the end
+        assert_eq!(e.program().as_deref(), Some("git-remote-https"));
     }
 
     #[test]

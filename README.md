@@ -46,7 +46,7 @@ Rust, Qt 6 (declarative, SVG) and the kit [`fili-ui`](https://github.com/filigra
 
 Optional. Without privilege the kernel only tells the bytes of TCP connections, so video over QUIC or a download by a
 root service has no name. The runit service `fili-stats` loads three small eBPF programs that add up bytes per
-connection, with the process that opened it; nothing else runs as root. They record no address, port or content. The
+connection, with the process that opened it and its name, kept once it has ended; nothing else runs as root. They record no address, port or content. The
 collector uses the counter when it is there and goes on without it otherwise.
 
     sudo ln -s /etc/sv/fili-stats /var/service/      enable

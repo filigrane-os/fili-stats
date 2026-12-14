@@ -4,6 +4,8 @@
 
 - Network counter in the kernel (`fili-stats traffic`, runit service `fili-stats`, optional): UDP and QUIC, short
   connections and the services of root now have a name instead of "traffic of no known program".
+- The kernel keeps the name of the program with each connection: one that starts and ends between two samples (a `git push`)
+  is named too.
 - A program that works in bursts is described as such ("6 s of CPU every 2 min") instead of by its average.
 - A program that has been busy for hours is followed through a short pause, and reported as still going.
 - The time the processor spends slowed down by its own heat is recorded (`fili-stats series machine throttle`) and becomes

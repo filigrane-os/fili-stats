@@ -418,12 +418,12 @@ fn from_counter(
     pid_group: &HashMap<u32, GroupId>,
 ) -> Option<(u64, u64)> {
     owners_by_pid(st, list, pid_group);
-    let news: Vec<(u64, u32, u64, u64)> = match &st.counts {
+    let news: Vec<(u64, &Entry, u64, u64)> = match &st.counts {
         Some(old) => list
             .iter()
-            .map(|(cookie, e)| (*cookie, e.uid, traffic::delta(old.get(cookie), e)))
+            .map(|(cookie, e)| (*cookie, e, traffic::delta(old.get(cookie), e)))
             .filter(|(_, _, (rx, tx))| rx + tx > 0)
-            .map(|(cookie, uid, (rx, tx))| (cookie, uid, rx, tx))
+            .map(|(cookie, e, (rx, tx))| (cookie, e, rx, tx))
             .collect(),
         None => Vec::new(),
     };
@@ -436,11 +436,13 @@ fn from_counter(
     // SAFETY: getuid has no precondition
     let me = unsafe { libc::getuid() };
     let mut sum = (0, 0);
-    for (cookie, uid, rx, tx) in news {
+    for (cookie, e, rx, tx) in news {
         let g = match st.owners.get(&cookie) {
             Some(Some((_, g))) => g.clone(),
-            _ if uid != me => user_group(st, uid),
-            _ => continue, // its program ended before it was seen: in the other traffic
+            // Started and ended between two samples: the name the kernel kept
+            _ if let Some(name) = e.program() => GroupId { kind: Kind::App.code(), name },
+            _ if e.uid != me => user_group(st, e.uid),
+            _ => continue, // accepted by a server that is gone, or older than the counter: in the other traffic
         };
         let row = rows.entry(g).or_default();
         row.rx += rx;
