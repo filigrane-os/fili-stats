@@ -344,7 +344,8 @@ impl Counter {
         Attr::new().ptr(0, path.as_ptr()).u32(12, RDONLY).fd(OBJ_GET).ok().map(Counter)
     }
 
-    // Every socket of the map, by cookie; None when the kernel refuses
+    // Every socket of the map that carried something, by cookie; None when the kernel refuses. The map also keeps the ones that
+    // never did (more than half of it, ended or local): they would only take memory
     pub fn read(&self) -> Option<Vec<(u64, Entry)>> {
         const CHUNK: usize = 512;
         let mut out = Vec::new();
@@ -369,7 +370,7 @@ impl Counter {
                 Err(_) => return None,
             };
             let n = u32::from_ne_bytes(a.0[32..36].try_into().unwrap()) as usize;
-            out.extend(keys.iter().copied().zip(values).take(n));
+            out.extend(keys.iter().copied().zip(values).take(n).filter(|(_, e)| e.rx + e.tx > 0));
             if end {
                 break;
             }
@@ -396,7 +397,7 @@ pub fn command(args: &[String]) -> i32 {
             Some(mut list) => {
                 list.sort_by_key(|(_, e)| std::cmp::Reverse(e.rx + e.tx));
                 println!("{:>14} {:>14} {:>8} {:>6}  {}", "RECEIVED", "SENT", "PID", "USER", "PROGRAM [PARENTS]");
-                for (_, e) in list.iter().filter(|(_, e)| e.rx + e.tx > 0) {
+                for (_, e) in &list {
                     println!(
                         "{:>14} {:>14} {:>8} {:>6}  {} {:?}",
                         e.rx,

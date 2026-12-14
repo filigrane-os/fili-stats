@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- The collector keeps its memory small with the network counter on: connections that never carried anything are left out, and
+  the list read at each sample goes back to the system (5.4 MiB of its own after two hours before, about 2 now).
+
 ## 0.2.0
 
 - Network counter in the kernel (`fili-stats traffic`, runit service `fili-stats`, optional): UDP and QUIC, short
