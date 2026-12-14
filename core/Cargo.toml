@@ -1,6 +1,6 @@
 [package]
 name = "fili-stats-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Sismographe (fili-stats): the collector, the history and its analysis, without Qt"
 license = "GPL-3.0-or-later"

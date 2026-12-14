@@ -285,8 +285,10 @@ pub fn group_of(pid: u32, procs: &HashMap<u32, Proc>, names: &mut HashMap<(u32, 
         return match below {
             Some(&p) => gid(Kind::Terminal, name_of(p, names)),
             None => {
-                let top = chain[..=t].iter().find(|&&p| TERMINALS.contains(&comm(p))).copied().unwrap_or(chain[t]);
-                gid(Kind::App, name_of(top, names))
+                // A multiplexer keeps its name inside a terminal; the daemon of a terminal is that terminal
+                let daemon = t > 0 && TERMINALS.contains(&comm(chain[t - 1])) && comm(chain[t]).starts_with(comm(chain[t - 1]));
+                let top = if daemon { t - 1 } else { t };
+                gid(Kind::App, name_of(chain[top], names))
             }
         };
     }
@@ -315,6 +317,36 @@ pub fn group_of(pid: u32, procs: &HashMap<u32, Proc>, names: &mut HashMap<(u32, 
     }
     // Only shells and wrappers: the topmost one
     gid(kind, name_of(chain[from.min(chain.len() - 1)], names))
+}
+
+// Group of a program that has ended, by the name the kernel kept and its parents, the closest first: the same as if they were
+// all still there. A parent that has ended and whose name was not kept is skipped
+pub fn group_of_ended(name: &str, parents: &[(u32, Option<String>)], procs: &HashMap<u32, Proc>) -> GroupId {
+    let mut names = HashMap::new();
+    // Started by the multiplexer itself, without a shell: its own work, not a command of the user
+    if let Some((pid, _)) = parents.first()
+        && procs.get(pid).is_some_and(|p| TERMINALS.contains(&p.comm.as_str()))
+    {
+        return group_of(*pid, procs, &mut names);
+    }
+    let living = parents.iter().position(|(pid, _)| procs.contains_key(pid)).unwrap_or(parents.len());
+    // Only its ancestors matter. Those that have ended get numbers no process has: theirs may be taken again
+    let ended = parents[..living].iter().filter(|(pid, _)| *pid > 1).filter_map(|(_, name)| name.as_deref());
+    let ended: Vec<&str> = std::iter::once(name).chain(ended).collect();
+    let mut cur = parents.get(living).map_or(1, |(pid, _)| *pid);
+    let number = |i: usize| u32::MAX - i as u32;
+    let mut chain = HashMap::new();
+    for (i, comm) in ended.iter().enumerate() {
+        let ppid = if i + 1 < ended.len() { number(i + 1) } else { cur };
+        chain.insert(number(i), Proc { ppid, comm: (*comm).into(), ..Default::default() });
+    }
+    while let Some(p) = procs.get(&cur).filter(|_| !chain.contains_key(&cur)) {
+        chain.insert(cur, p.clone());
+        cur = p.ppid;
+    }
+    let g = group_of(number(0), &chain, &mut names);
+    // Behind it only shells that have ended: its own name says more
+    if SHELLS.contains(&g.name.as_str()) { GroupId { kind: g.kind, name: name.into() } } else { g }
 }
 
 // Keyframe detail of one process (every 10 minutes): swap, anonymous memory (RssAnon: what the process
@@ -419,6 +451,34 @@ mod tests {
             Some("webapp-notify")
         );
         assert_eq!(script_program("FOO=1 /usr/bin/fili-file spare auto").as_deref(), Some("fili-file"));
+    }
+
+    #[test]
+    fn an_ended_program_belongs_to_the_one_behind_it() {
+        let procs = HashMap::from([
+            (1, p(0, "runit")),
+            (9, p(1, "fili-term")),
+            (10, p(9, "herdr")),
+            (11, p(10, "zsh")),
+            (12, p(11, "claude")),
+            (20, p(1, "runsvdir")),
+            (30, p(1, "updater")),
+        ]);
+        let group = |name: &str, parents: &[(u32, &str)]| {
+            let parents: Vec<_> = parents.iter().map(|(pid, n)| (*pid, (!n.is_empty()).then(|| n.to_string()))).collect();
+            let g = group_of_ended(name, &parents, &procs);
+            format!("{} {}", g.kind, g.name)
+        };
+        assert_eq!(group("curl", &[(10, "herdr"), (9, "fili-term"), (1, "runit")]), "a herdr"); // started by the multiplexer itself
+        assert_eq!(group("curl", &[(11, "zsh"), (10, "herdr"), (9, "fili-term")]), "t curl"); // typed in its shell
+        assert_eq!(group("ssh", &[(900, "git"), (11, "zsh"), (10, "herdr")]), "t git"); // git has ended too
+        assert_eq!(group("ssh", &[(900, "git"), (901, "zsh"), (12, "claude"), (11, "zsh")]), "t claude");
+        assert_eq!(group("curl", &[(902, "sh"), (30, "updater"), (1, "runit")]), "a updater");
+        assert_eq!(group("curl", &[(903, "weather"), (1, "runit")]), "a weather"); // its parent has ended, and kept its name
+        assert_eq!(group("curl", &[(903, "sh"), (904, "weather"), (1, "runit")]), "a weather");
+        assert_eq!(group("curl", &[(903, "sh"), (1, "runit")]), "a curl");
+        assert_eq!(group("curl", &[(903, ""), (1, "runit")]), "a curl");
+        assert_eq!(group("curl", &[]), "a curl");
     }
 
     #[test]

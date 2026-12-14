@@ -9,7 +9,10 @@ Rectangle {
     property var finding: ({})
     property bool named: true
     readonly property bool link: named && (finding.id || "") !== ""
-    function sentence() { return (finding.args || []).reduce((t, a, i) => t.split("%" + (i + 1)).join(a), Fili.tr(finding.text || "")); }
+    function sentence() {
+        const said = (finding.args || []).reduce((t, a, i) => t.split("%" + (i + 1)).join(a), Fili.tr(finding.text || ""));
+        return finding.client ? said + " (" + Fili.tr("main client: %1").replace("%1", finding.client) + ")" : said;
+    }
     implicitHeight: body.height + 2 * FiliTheme.space2
     radius: FiliTheme.radiusControl
     color: link && over.containsMouse ? FiliTheme.hoverFill : "transparent"

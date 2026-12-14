@@ -25,6 +25,7 @@ The bar module (`shell/fili-bar/stats/`) stays in the drawer until something use
     fili-stats findings                       loops, leaks, background use, regressions between versions
     fili-stats report --since 1w              top consumers, and what changed since the week before
     fili-stats compare APP                    the versions of an application side by side
+    fili-stats traffic on|off|show            the network counter in the kernel (on and off: root)
     fili-stats status                         what the collector itself costs
 
 Most commands take `--json`; `fili-stats help` lists everything.
@@ -34,9 +35,19 @@ Most commands take `--json`; `fili-stats help` lists everything.
 - Processor is in % of one core. "In the background" is the share used while no window of the application had the focus.
 - "Memory of its own" is what the programs allocated themselves, without what they share.
 - Network counts TCP per program; the rest (UDP, connections that ended between two samples) is "traffic of no known
-  program".
+  program". With the `fili-stats` service (below) the kernel counts every connection, UDP included.
 
 ## Build
 
 `make dev run` builds and opens the window from the sources; `make check` runs every check; `sudo make install` installs.
 Rust, Qt 6 (declarative, SVG) and the kit [`fili-ui`](https://github.com/filigrane-os/fili-ui), pinned in `Cargo.toml`.
+
+## Network counter
+
+Optional. Without privilege the kernel only tells the bytes of TCP connections, so video over QUIC or a download by a
+root service has no name. The runit service `fili-stats` loads three small eBPF programs that add up bytes per
+connection, with the process that opened it its name and its parents, kept once it has ended; nothing else runs as root. They record no address, port or content. The
+collector uses the counter when it is there and goes on without it otherwise.
+
+    sudo ln -s /etc/sv/fili-stats /var/service/      enable
+    sudo rm /var/service/fili-stats                  disable: the counter is removed from the kernel

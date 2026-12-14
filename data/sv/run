@@ -1,0 +1,5 @@
+#!/bin/sh
+# Network counter of Sismographe: loaded in the kernel, then nothing runs. Read by the collector of each user.
+PATH=/usr/local/bin:$PATH
+fili-stats traffic on || echo "fili-stats: no network counter, the collector goes on without it" >&2
+exec pause

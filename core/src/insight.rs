@@ -46,7 +46,7 @@ fn group_name(g: &Option<GroupId>) -> &str {
 
 fn finding_json(f: &Finding) -> String {
     format!(
-        "{{\"rule\":{},\"severity\":{},\"id\":{},\"name\":{},\"kind\":{},\"since\":{},\"metric\":{},\"message\":{}}}",
+        "{{\"rule\":{},\"severity\":{},\"id\":{},\"name\":{},\"kind\":{},\"since\":{},\"metric\":{},\"client\":{},\"message\":{}}}",
         json_str(f.rule),
         json_str(if f.severity == Severity::Warning { "warning" } else { "notice" }),
         f.group.as_ref().map_or("null".into(), |g| json_str(&format!("{}:{}", g.kind, g.name))),
@@ -54,6 +54,7 @@ fn finding_json(f: &Finding) -> String {
         f.group.as_ref().map_or("null".into(), |g| json_str(Kind::from_code(g.kind).label())),
         f.since,
         json_str(f.metric),
+        f.client.as_ref().map_or("null".into(), |g| json_str(&format!("{}:{}", g.kind, g.name))),
         json_str(&f.message())
     )
 }
@@ -327,7 +328,10 @@ pub fn check() -> i32 {
         if known.contains_key(&key) || !sent.insert(key.clone()) {
             continue;
         }
-        let message = format!("Uses too much: {}.", f.message());
+        let message = match f.group {
+            Some(_) => format!("Uses too much: {}.", f.message()),
+            None => format!("Something to fix on the computer: {}.", f.message()),
+        };
         // Without fili-incident the finding stays in `findings`. It waits for the answer to its notification: not waited for
         let started = Command::new("fili-incident")
             .args(["usage", name, &message])

@@ -13,7 +13,8 @@
 // fili-stats status [--json]                                           collector cost and data size
 // fili-stats compact                                                   downsample old files now
 // fili-stats fast                                                      5 s samples for the next minute
-use fili_stats::{collect, insight, report, store};
+// fili-stats traffic on|off|show                                       the traffic counter in the kernel (on, off: root, at boot)
+use fili_stats::{collect, insight, report, store, traffic};
 use std::os::unix::process::CommandExt;
 use std::{env, fs, process};
 
@@ -22,8 +23,9 @@ const USAGE: &str = "usage: fili-stats [--no-header] [--no-footer]     open the 
        fili-stats run | top [--since 1d] [--by cpu|bg|mem|peak|disk|write|net|wake|gpu|focus] [--kind a|s|t|k|c|u|o] [-n N] [--json]
        | series NAME|machine METRIC [--since 1d] [--step 5m] | events [--since 1d] [--json] | findings [--since 1w] [--json]
        | report [--since 1w] [--json] | glance | compare APP [VERSION...] [--json] | release APP | check | status [--json] | compact | fast
+       | traffic on|off|show
 group metrics:   cpu bg-cpu rss read write rx tx procs focus own swap threads fds wake gpu
-machine metrics: cpu mem swap psi-cpu psi-mem psi-mem-full psi-io rx tx battery temp freq locked";
+machine metrics: cpu mem swap psi-cpu psi-mem psi-mem-full psi-io rx tx battery temp freq throttle locked";
 
 fn main() {
     // `fili-stats top | head` ends quietly: Rust ignores SIGPIPE, and println! then panics. SIGCHLD: the collector ignores
@@ -52,6 +54,7 @@ fn main() {
         Some("release") => insight::release(rest),
         Some("check") => insight::check(),
         Some("status") => report::status(rest),
+        Some("traffic") => traffic::command(rest),
         Some("compact") => {
             let n = store::compact(&store::dir(), collect::now() as i64 / 86400);
             println!("{n} file(s) downsampled or removed");
