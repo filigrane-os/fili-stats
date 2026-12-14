@@ -16,6 +16,7 @@ pub struct Counters {
     pub psi_mem: u64,
     pub psi_mem_full: u64,
     pub psi_io: u64,
+    pub throttle_ms: u64, // time the processor spent slowed down by its own heat
 }
 
 pub fn counters(buf: &mut String) -> Counters {
@@ -41,6 +42,10 @@ pub fn counters(buf: &mut String) -> Counters {
     c.psi_mem = psi(buf, "memory", "some");
     c.psi_mem_full = psi(buf, "memory", "full");
     c.psi_io = psi(buf, "io", "some");
+    // Intel only: elsewhere the temperature alone tells
+    if read_into("/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms", buf) {
+        c.throttle_ms = buf.trim().parse().unwrap_or(0);
+    }
     c
 }
 
@@ -124,6 +129,12 @@ impl Sensors {
 
     pub fn temp_c(&self) -> u64 {
         self.temp.as_deref().and_then(read_u64).map_or(0, |m| m / 1000)
+    }
+
+    // From here the processor is about to slow itself down: 5 °C under the limit the sensor gives, 100 °C when it gives none
+    pub fn hot_c(&self) -> u64 {
+        let limit = self.temp.as_deref().and_then(|p| read_u64(&p.with_file_name("temp1_crit"))).map_or(100, |m| m / 1000);
+        limit.clamp(85, 110) - 5
     }
 
     pub fn freq_mhz(&self) -> u64 {

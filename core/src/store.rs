@@ -4,7 +4,8 @@
 //   T <unix_s> <dt_ms> <key>                  one sample (or bucket) ending at unix_s, dt_ms of awake time; key=1:
 //                                             keyframe, every live group follows (otherwise only the ones that changed)
 //   M <cpu_busy> <cpu_total> <mem_kb> <swap_kb> <psi_cpu> <psi_mem> <psi_mem_full> <psi_io> <rx> <tx> <bat_mw>
-//     <temp_c> <freq_mhz> <locked_s>         whole machine (counters are deltas over the sample)
+//     <temp_c> <freq_mhz> <locked_s> [<throttle_ms>]
+//                                             whole machine (counters are deltas over the sample)
 //   G <kind> <name> <cpu_ticks> <rss_kb> <rd> <wr> <rx> <tx> <procs> <focus_s> [<rss_max_kb> <bg_cpu> <bg_wr>]
 //                                             one group; procs 0 = it ended. Not written = no activity, same memory
 //   K <kind> <name> <own_kb> <swap_kb> <threads> <fds> <wake> <gpu_ms>
@@ -78,10 +79,11 @@ pub struct Machine {
     pub temp_c: u64,
     pub freq_mhz: u64,
     pub locked_s: u64,
+    pub throttle_ms: u64,
 }
 
 impl Machine {
-    fn fields(&self) -> [u64; 14] {
+    fn fields(&self) -> [u64; 15] {
         [
             self.cpu_busy,
             self.cpu_total,
@@ -97,6 +99,7 @@ impl Machine {
             self.temp_c,
             self.freq_mhz,
             self.locked_s,
+            self.throttle_ms,
         ]
     }
     fn from_fields(v: &[u64]) -> Machine {
@@ -116,6 +119,7 @@ impl Machine {
             temp_c: g(11),
             freq_mhz: g(12),
             locked_s: g(13),
+            throttle_ms: g(14),
         }
     }
 }
@@ -420,6 +424,7 @@ pub fn downsample(text: &str, step: u64) -> String {
         m.rx += x.rx;
         m.tx += x.tx;
         m.locked_s += x.locked_s;
+        m.throttle_ms += x.throttle_ms;
         m.bat_mw += x.bat_mw; // sums of instant values: divided by the count below
         m.temp_c += x.temp_c;
         m.freq_mhz += x.freq_mhz;
@@ -541,12 +546,12 @@ mod tests {
         let mut s = String::new();
         header(&mut s, 100, 0);
         line_t(&mut s, 1000, 30000, true);
-        line_m(&mut s, &Machine { cpu_busy: 10, cpu_total: 100, mem_kb: 1000, ..Default::default() });
+        line_m(&mut s, &Machine { cpu_busy: 10, cpu_total: 100, mem_kb: 1000, throttle_ms: 40, ..Default::default() });
         line_g(&mut s, &gid("a"), &GroupRow { cpu: 5, rss: 100, procs: 1, ..Default::default() }, false);
         line_g(&mut s, &gid("b"), &GroupRow { cpu: 1, rss: 50, procs: 2, ..Default::default() }, false);
         line_k(&mut s, &gid("a"), &Detail { own: 80, wake: 7, ..Default::default() });
         line_t(&mut s, 1030, 30000, false);
-        line_m(&mut s, &Machine { cpu_busy: 20, cpu_total: 100, mem_kb: 3000, ..Default::default() });
+        line_m(&mut s, &Machine { cpu_busy: 20, cpu_total: 100, mem_kb: 3000, throttle_ms: 2, ..Default::default() });
         line_g(&mut s, &gid("a"), &GroupRow { cpu: 3, rss: 300, procs: 1, ..Default::default() }, false);
         line_g(&mut s, &gid("b"), &GroupRow { procs: 0, ..Default::default() }, false);
         line_e(&mut s, 1030, "end", "a:b");
@@ -590,7 +595,7 @@ mod tests {
         assert_eq!(ticks.len(), 1);
         let t = &ticks[0];
         assert_eq!((t.t, t.dt_ms), (1200, 90000));
-        assert_eq!((t.machine.cpu_busy, t.machine.mem_kb), (30, 1333));
+        assert_eq!((t.machine.cpu_busy, t.machine.mem_kb, t.machine.throttle_ms), (30, 1333, 42));
         let a = t.groups[&gid("a")];
         assert_eq!((a.cpu, a.rss, a.rss_max), (8, 233, 300));
         assert_eq!(t.groups[&gid("b")].cpu, 1);

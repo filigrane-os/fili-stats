@@ -347,6 +347,7 @@ pub fn series(args: &[String]) -> i32 {
                     "battery" => add(m.bat_mw as f64 / 1000.0 * secs, secs),
                     "temp" => add(m.temp_c as f64 * secs, secs),
                     "freq" => add(m.freq_mhz as f64 * secs, secs),
+                    "throttle" => add(m.throttle_ms as f64 / 10.0, secs),
                     "locked" => add(m.locked_s as f64 * 100.0, secs),
                     _ => {}
                 }
@@ -408,7 +409,7 @@ fn unit_of(machine: bool, metric: &str) -> Option<&'static str> {
         (true, "battery") => "W",
         (true, "temp") => "°C",
         (true, "freq") => "MHz",
-        (true, "locked") => "% of time",
+        (true, "locked" | "throttle") => "% of time",
         (false, "cpu" | "bg-cpu") => "% of one CPU",
         (false, "rss" | "own" | "swap") => "MiB",
         (false, "read" | "write" | "rx" | "tx") => "B/s",

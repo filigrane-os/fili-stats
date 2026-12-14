@@ -25,7 +25,7 @@ const USAGE: &str = "usage: fili-stats [--no-header] [--no-footer]     open the 
        | report [--since 1w] [--json] | glance | compare APP [VERSION...] [--json] | release APP | check | status [--json] | compact | fast
        | traffic on|off|show
 group metrics:   cpu bg-cpu rss read write rx tx procs focus own swap threads fds wake gpu
-machine metrics: cpu mem swap psi-cpu psi-mem psi-mem-full psi-io rx tx battery temp freq locked";
+machine metrics: cpu mem swap psi-cpu psi-mem psi-mem-full psi-io rx tx battery temp freq throttle locked";
 
 fn main() {
     // `fili-stats top | head` ends quietly: Rust ignores SIGPIPE, and println! then panics. SIGCHLD: the collector ignores

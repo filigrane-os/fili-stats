@@ -6,7 +6,10 @@
   connections and the services of root now have a name instead of "traffic of no known program".
 - A program that works in bursts is described as such ("6 s of CPU every 2 min") instead of by its average.
 - A program that has been busy for hours is followed through a short pause, and reported as still going.
+- The time the processor spends slowed down by its own heat is recorded (`fili-stats series machine throttle`) and becomes
+  an alert; a processor that stays close to its limit is listed.
 - A finding about a local server names the program that loads it ("main client").
+- Old days are compacted in a process of their own: the collector no longer keeps their memory (3 MiB).
 
 ## 0.1.0
 

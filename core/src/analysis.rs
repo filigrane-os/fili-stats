@@ -8,9 +8,11 @@
 //   unusual     today it uses far more than on its own usual day
 //   regression  a new version is heavier than the one before
 //   pressure    programs waited for the CPU, the memory or the disk
+//   heat        the processor slowed itself down because it was too hot, or stayed close to it
 // A finding on the work of a local server names its main client: the cause is often there.
 // Commands typed in a terminal (kind t) are the work of the user: only the leak rule looks at them.
 use crate::{
+    machine::Sensors,
     procs::GroupId,
     store::{self, Event, Tick},
 };
@@ -98,11 +100,23 @@ pub struct Pressure {
     pub io_s: f64,
 }
 
+// Time of the samples where the processor was slowed down by its heat, or only close to it
+#[derive(Default)]
+pub struct Heat {
+    pub slowed_s: f64,
+    pub hot_s: f64,
+    pub first: u64, // the first and the last of these samples
+    pub last: u64,
+    pub max_c: u64,
+    pub blame: BTreeMap<GroupId, f64>, // CPU seconds of each group in these samples
+}
+
 #[derive(Default)]
 pub struct History {
     pub groups: BTreeMap<GroupId, Group>,
     pub pressure: Pressure, // last 24 hours: time of the samples where programs waited a lot
     pub blame: BTreeMap<GroupId, f64>,
+    pub heat: Heat,                                         // last 24 hours
     pub clients: BTreeMap<GroupId, BTreeMap<GroupId, f64>>, // local server -> bytes of each client, last 24 hours
     pub first: u64, // the first measure: a rule over 24 h on a younger history dates from it
     pub to: u64,
@@ -154,6 +168,7 @@ pub fn load(dir: &Path, from: u64, to: u64) -> History {
         last_key: u64,
     }
     let w = RefCell::new(Work { h: History { to, ..Default::default() }, version: BTreeMap::new(), last_key: 0 });
+    let hot_c = Sensors::find().hot_c();
     let on_tick = |t: &Tick| {
         let w = &mut *w.borrow_mut();
         let secs = t.dt_ms as f64 / 1000.0;
@@ -176,6 +191,22 @@ pub fn load(dir: &Path, from: u64, to: u64) -> History {
                 && let Some((g, _)) = t.groups.iter().max_by_key(|(_, r)| r.cpu)
             {
                 *w.h.blame.entry(g.clone()).or_default() += cpu;
+            }
+        }
+        if recent && secs > 0.0 {
+            // The stalls are short (tens of milliseconds) but stop everything: one part in a hundred is already heard
+            let slowed = m.throttle_ms as f64 >= secs * 10.0;
+            let hot = m.temp_c >= hot_c;
+            if slowed || hot {
+                let heat = &mut w.h.heat;
+                heat.slowed_s += if slowed { secs } else { 0.0 };
+                heat.hot_s += if hot { secs } else { 0.0 };
+                heat.first = if heat.first == 0 { t.t } else { heat.first };
+                heat.last = t.t;
+                heat.max_c = heat.max_c.max(m.temp_c);
+                for (g, r) in t.groups.iter().filter(|(_, r)| r.cpu > 0) {
+                    *heat.blame.entry(g.clone()).or_default() += r.cpu as f64 / hz;
+                }
             }
         }
         let span = if w.last_key == 0 { 0.0 } else { t.t.saturating_sub(w.last_key) as f64 };
@@ -424,6 +455,7 @@ pub fn findings(h: &History) -> Vec<Finding> {
         regression(g, &mut add);
     }
     pressure(h, &mut out);
+    out.extend(heat(h));
     for f in &mut out {
         f.since = f.since.max(h.first);
     }
@@ -550,6 +582,26 @@ fn pressure(h: &History, out: &mut Vec<Finding>) {
     add(p.io_s, 900.0, "psi-io", None, "programs waited for the disk during %1 in 24 h");
 }
 
+// About the computer, not the program: a processor that is cooled and limited as it should be takes any load
+fn heat(h: &History) -> Option<Finding> {
+    let x = &h.heat;
+    let top = x.blame.iter().max_by(|a, b| a.1.total_cmp(b.1)).map_or("?".to_string(), |(g, _)| g.name.clone());
+    // Two hours: the check runs every hour, and an alert must not outlive its correction for a day
+    let (severity, metric, text, secs) = if x.slowed_s >= 600.0 && x.last + 7200 >= h.to {
+        (Severity::Warning, "throttle", SLOWED, x.slowed_s)
+    } else if x.slowed_s >= 120.0 {
+        (Severity::Notice, "throttle", SLOWED, x.slowed_s)
+    } else if x.hot_s >= 1800.0 {
+        (Severity::Notice, "temp", HOT, x.hot_s)
+    } else {
+        return None;
+    };
+    let args = vec![minutes(secs), x.max_c.to_string(), top];
+    Some(Finding { rule: "heat", severity, group: None, since: x.first, metric, text, args, client: None })
+}
+const SLOWED: &str = "the processor was slowed down by its heat during %1 in 24 h, up to %2 °C (%3 used it the most)";
+const HOT: &str = "the processor was close to its heat limit during %1 in 24 h, up to %2 °C (%3 used it the most)";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,6 +702,34 @@ mod tests {
         assert_eq!(h.clients[&g("bridge")][&g("mail")], 5000.0);
         let b = &h.groups[&g("bridge")].beats;
         assert_eq!((b.len(), b[0].secs, b[0].bg), (7, 30.0, 1.5));
+    }
+
+    #[test]
+    fn a_processor_that_is_too_hot() {
+        // `n` samples of 30 s that ended `ago` seconds before TO
+        let of = |n: u64, ago: u64, throttle_ms: u64, temp_c: u64| {
+            let dir = std::env::temp_dir().join(format!("fili-stats-heat-{}", std::process::id()));
+            let mut s = String::new();
+            for i in 0..n {
+                store::line_t(&mut s, TO - ago - (n - 1 - i) * 30, 30_000, i == 0);
+                store::line_m(&mut s, &store::Machine { throttle_ms, temp_c, ..Default::default() });
+                let row = store::GroupRow { cpu: 100, procs: 1, ..Default::default() };
+                store::line_g(&mut s, &GroupId { kind: 't', name: "make".into() }, &row, false);
+            }
+            store::append(&dir, &store::day_of(TO - DAY), 100, &s).unwrap();
+            let h = load(&dir, TO - DAY, TO);
+            std::fs::remove_dir_all(&dir).unwrap();
+            findings(&h).iter().map(|f| (f.rule, f.severity, f.metric, f.message())).collect::<Vec<_>>()
+        };
+        let slowed = "the processor was slowed down by its heat during 20 min in 24 h, up to 80 °C (make used it the most)";
+        assert_eq!(of(40, 60, 600, 80), [("heat", Severity::Warning, "throttle", slowed.to_string())]);
+        // Over for hours (corrected, or the load ended): listed, no alert
+        assert_eq!(of(40, 10_800, 600, 80), [("heat", Severity::Notice, "throttle", slowed.to_string())]);
+        // Hot without being slowed down, or on a processor that does not say it
+        let hot = of(80, 60, 0, 110);
+        assert_eq!((hot.len(), hot[0].1, hot[0].2), (1, Severity::Notice, "temp"));
+        assert_eq!(of(20, 60, 0, 110), [], "a short load");
+        assert_eq!(of(80, 60, 100, 80), [], "a stall now and then");
     }
 
     #[test]

@@ -328,7 +328,10 @@ pub fn check() -> i32 {
         if known.contains_key(&key) || !sent.insert(key.clone()) {
             continue;
         }
-        let message = format!("Uses too much: {}.", f.message());
+        let message = match f.group {
+            Some(_) => format!("Uses too much: {}.", f.message()),
+            None => format!("Something to fix on the computer: {}.", f.message()),
+        };
         // Without fili-incident the finding stays in `findings`. It waits for the answer to its notification: not waited for
         let started = Command::new("fili-incident")
             .args(["usage", name, &message])

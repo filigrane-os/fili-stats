@@ -143,14 +143,12 @@ pub fn run() -> i32 {
             last_flush = t;
         }
         if t.saturating_sub(last_compact) >= COMPACT {
-            store::compact(&dir, t as i64 / 86400);
+            apart("compact");
             last_compact = t;
         }
-        // In a process of its own: the history it reads does not stay in the memory of the collector
         if t.saturating_sub(last_check) >= CHECK {
             flush(&dir, &out_day, hz, &mut out);
-            let exe = std::env::current_exe().ok().filter(|p| p.exists()).unwrap_or_else(|| "fili-stats".into());
-            let _ = Command::new(exe).arg("check").stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+            apart("check");
             last_check = t;
         }
         // Sleep until the next sample; a signal ends the sleep early (nanosleep is never restarted)
@@ -176,6 +174,12 @@ pub fn run() -> i32 {
             return 0;
         }
     }
+}
+
+// Work on the history, in a process of its own: the days it reads would stay in the memory of the collector
+fn apart(command: &str) {
+    let exe = std::env::current_exe().ok().filter(|p| p.exists()).unwrap_or_else(|| "fili-stats".into());
+    let _ = Command::new(exe).arg(command).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
 }
 
 fn flush(dir: &Path, day: &str, hz: u64, out: &mut String) {
@@ -342,6 +346,7 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
         temp_c: sensors.temp_c(),
         freq_mhz: sensors.freq_mhz(),
         locked_s: if locked { secs } else { 0 },
+        throttle_ms: c.throttle_ms.saturating_sub(p.throttle_ms) * (!first as u64),
     };
     st.counters = c;
 

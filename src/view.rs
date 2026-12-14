@@ -444,9 +444,13 @@ pub fn findings(dir: &Path, now: u64, names: &Names) -> Value {
     analysis::findings(&h)
         .iter()
         .map(|f| {
+            let mut args = f.args.clone();
+            if let ("heat", Some(program)) = (f.rule, args.get_mut(2)) {
+                *program = names.of(program);
+            }
             json!({ "rule": f.rule, "warning": f.severity == Severity::Warning, "metric": f.metric, "since": f.since,
                     "id": f.group.as_ref().map(|g| format!("{}:{}", g.kind, g.name)),
-                    "label": f.group.as_ref().map(|g| names.of(&g.name)), "text": f.text, "args": f.args,
+                    "label": f.group.as_ref().map(|g| names.of(&g.name)), "text": f.text, "args": args,
                     "client": f.client.as_ref().map(|g| names.of(&g.name)) })
         })
         .collect()

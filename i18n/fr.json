@@ -156,6 +156,8 @@
  "programs waited for the disk during %1 in 24 h": "des programmes ont attendu le disque pendant %1 en 24 h",
  "programs waited for the memory during %1 in 24 h": "des programmes ont attendu la mémoire pendant %1 en 24 h",
  "since %1": "depuis %1",
+ "the processor was close to its heat limit during %1 in 24 h, up to %2 °C (%3 used it the most)": "le processeur a frôlé sa limite de température pendant %1 en 24 h, jusqu’à %2 °C (%3 l’utilisait le plus)",
+ "the processor was slowed down by its heat during %1 in 24 h, up to %2 °C (%3 used it the most)": "le processeur a été ralenti par sa chaleur pendant %1 en 24 h, jusqu’à %2 °C (%3 l’utilisait le plus)",
  "wakes the CPU %1 times per second": "réveille le processeur %1 fois par seconde",
  "while not in use": "hors utilisation",
  "works in bursts: %1 s of CPU every %2": "travaille par à-coups : %1 s de processeur toutes les %2",
