@@ -460,7 +460,7 @@ fn owners_by_pid(st: &mut State, list: &[(u64, Entry)], procs: &HashMap<u32, Pro
             continue;
         }
         let seen = pid_group.get(&e.pid).or_else(|| st.past.get(&e.pid)).cloned();
-        let g = seen.or_else(|| e.program().map(|name| procs::group_of_ended(&name, &e.parents, procs)));
+        let g = seen.or_else(|| e.program().map(|name| procs::group_of_ended(&name, &e.lineage(), procs)));
         if let Some(g) = g {
             st.owners.insert(*cookie, Some((e.pid, g)));
         }

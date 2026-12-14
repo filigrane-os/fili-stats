@@ -17,7 +17,7 @@ const BPFFS: &str = "/sys/fs/bpf";
 const CGROUP: &str = "/sys/fs/cgroup";
 const DIR: &str = "/sys/fs/bpf/fili-stats";
 // The name carries the layout of Entry: a collector older or newer than the counter does not misread it
-const MAP: &str = "/sys/fs/bpf/fili-stats/sockets-2";
+const MAP: &str = "/sys/fs/bpf/fili-stats/sockets-3";
 const ENTRIES: u32 = 8192;
 
 // What the map holds for one socket, under its cookie (the same as in sock_diag)
@@ -30,13 +30,23 @@ pub struct Entry {
     pub uid: u32,
     pub comm: [u8; 16], // name of that program when it opened it: still known once it has ended; empty with pid 0
     pub parents: [u32; PARENTS], // its parent, the parent of that one...: who is behind a `curl` that has ended. 0: none
+    pub names: [[u8; 16]; NAMED],
 }
 pub const PARENTS: usize = 6;
+const NAMED: usize = 4; // the closest ones keep their name too: they may have ended as well
 impl Entry {
     pub fn program(&self) -> Option<String> {
-        let end = self.comm.iter().position(|&b| b == 0).unwrap_or(self.comm.len());
-        (end > 0).then(|| crate::procs::clean(&String::from_utf8_lossy(&self.comm[..end])))
+        text(&self.comm)
     }
+    // Its parents, the closest first, with their name when the kernel kept it
+    pub fn lineage(&self) -> Vec<(u32, Option<String>)> {
+        let names = self.names.iter().map(text).chain(std::iter::repeat(None));
+        self.parents.iter().copied().zip(names).take_while(|(pid, _)| *pid != 0).collect()
+    }
+}
+fn text(comm: &[u8; 16]) -> Option<String> {
+    let end = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
+    (end > 0).then(|| crate::procs::clean(&String::from_utf8_lossy(&comm[..end])))
 }
 const VALUE: usize = mem::size_of::<Entry>();
 
@@ -135,14 +145,15 @@ const READ_KERNEL: i32 = 113;
 const SOCKET_COOKIE: i32 = 46;
 const SOCKET_UID: i32 = 47;
 
-// Stack of every program: the key at -8, a value at -72, a task at -80
+// Stack of every program: the key at -8, a value at -136, a task at -144
 const KEY: i16 = -8;
-const NEW: i16 = -72;
+const NEW: i16 = -136;
 const NEW_PID: i16 = NEW + 16;
 const NEW_UID: i16 = NEW + 20;
 const NEW_COMM: i16 = NEW + 24;
 const NEW_PARENTS: i16 = NEW + 40;
-const TASK: i16 = -80;
+const NEW_NAMES: i16 = NEW_PARENTS + 4 * PARENTS as i16;
+const TASK: i16 = -144;
 
 // r1 = the map, r2 = the key
 fn map_and_key(map: RawFd) -> [u64; 4] {
@@ -160,13 +171,22 @@ fn finish(mut code: Vec<u64>, jumps: &[usize]) -> Vec<u64> {
 
 // One packet: its bytes go to the field of the socket at `field` (0 received, 8 sent)
 fn count(map: RawFd, field: i16) -> Vec<u64> {
-    // struct __sk_buff: len 0, ifindex 40, gso_segs 164
+    // struct __sk_buff: len 0, protocol 16, ifindex 40, gso_segs 164
     let mut c = vec![mov(6, 1), load32(2, 6, 40)];
     let mut to_end = vec![c.len()];
     c.push(op(0x15, 2, 0, 0, 1)); // the loopback interface is always the first
     c.extend([load32(7, 6, 0), add_imm(7, 14)]); // the Ethernet header is not in len
-    // A packet joined from several frames has the headers of one: Ethernet 14, IPv4 20, TCP with its timestamps 32
-    c.extend([load32(8, 6, 164), op(0xb5, 8, 0, 3, 1), add_imm(8, -1), op(0x27, 8, 0, 0, 66), op(0x0f, 7, 8, 0, 0)]);
+    // A packet joined from several frames has the headers of one: Ethernet 14, IPv4 20 or IPv6 40, TCP with its timestamps 32
+    const IPV6: i32 = 0x86dd_u16.to_be() as i32;
+    c.extend([
+        load32(8, 6, 164),
+        op(0xb5, 8, 0, 7, 1),
+        mov_imm(9, 66),
+        load32(1, 6, 16),
+        op(0x55, 1, 0, 1, IPV6),
+        mov_imm(9, 86),
+    ]);
+    c.extend([add_imm(8, -1), op(0x2f, 8, 9, 0, 0), op(0x0f, 7, 8, 0, 0)]);
     c.extend([mov(1, 6), call(SOCKET_COOKIE)]);
     to_end.push(c.len());
     c.push(op(0x15, 0, 0, 0, 0));
@@ -190,7 +210,7 @@ fn count(map: RawFd, field: i16) -> Vec<u64> {
     finish(c, &to_end)
 }
 
-fn no_parents() -> [u64; PARENTS / 2] {
+fn no_parents() -> [u64; PARENTS / 2 + 2 * NAMED] {
     std::array::from_fn(|i| zero64(10, NEW_PARENTS + 8 * i as i16))
 }
 
@@ -212,6 +232,9 @@ fn created(map: RawFd, task: Option<btf::Task>) -> Vec<u64> {
             c.extend(read_kernel(TASK, 8, task.parent));
             c.push(op(0x79, 7, 10, TASK, 0)); // r7 = the parent
             c.extend(read_kernel(NEW_PARENTS + 4 * i, 4, task.pid));
+            if i < NAMED as i16 {
+                c.extend(read_kernel(NEW_NAMES + 16 * i, 16, task.comm));
+            }
         }
     }
     c.extend(map_and_key(map));
@@ -415,7 +438,7 @@ mod tests {
 
     #[test]
     fn every_jump_lands_on_the_end() {
-        for code in [count(3, 0), created(3, None), created(3, Some(btf::Task { parent: 1, pid: 2 }))] {
+        for code in [count(3, 0), created(3, None), created(3, Some(btf::Task { parent: 1, pid: 2, comm: 3 }))] {
             let end = code.len() - 2;
             assert_eq!(code[end..], [mov_imm(0, 1), EXIT]);
             for (i, c) in code.iter().enumerate().filter(|(_, c)| *c & 0xff == 0x15) {

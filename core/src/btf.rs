@@ -6,6 +6,7 @@ use std::fs;
 pub struct Task {
     pub parent: u32, // offset of task_struct.real_parent
     pub pid: u32,    // offset of task_struct.tgid
+    pub comm: u32,   // offset of task_struct.comm, its name
 }
 
 pub fn task() -> Option<Task> {
@@ -38,7 +39,7 @@ fn task_in(b: &[u8]) -> Option<Task> {
                     Some(if bits { offset & 0xff_ffff } else { offset } / 8)
                 })
             };
-            return Some(Task { parent: field("real_parent")?, pid: field("tgid")? });
+            return Some(Task { parent: field("real_parent")?, pid: field("tgid")?, comm: field("comm")? });
         }
         at += match kind {
             1 | 14 | 17 => 4,          // integer, variable, declaration tag
@@ -57,11 +58,11 @@ mod tests {
 
     #[test]
     fn the_fields_are_found_after_other_types() {
-        let strings = b"\0task_struct\0real_parent\0tgid\0";
+        let strings = b"\0task_struct\0real_parent\0tgid\0comm\0";
         let types: Vec<u32> = [
             vec![0, 1 << 24, 4, 32],           // an integer and its encoding
             vec![0, 5 << 24 | 1, 8, 13, 1, 0], // a union of one member, without the name
-            vec![1, 4 << 24 | 2, 64, 25, 1, 8 * 20, 13, 1, 8 * 32],
+            vec![1, 4 << 24 | 3, 64, 25, 1, 8 * 20, 13, 1, 8 * 32, 30, 1, 8 * 48],
         ]
         .concat();
         let mut b = vec![0x9f, 0xeb, 1, 0];
@@ -69,7 +70,7 @@ mod tests {
             b.extend(v.to_le_bytes());
         }
         b.extend(strings);
-        assert_eq!(task_in(&b), Some(Task { parent: 32, pid: 20 }));
+        assert_eq!(task_in(&b), Some(Task { parent: 32, pid: 20, comm: 48 }));
         assert_eq!(task_in(&b[..60]), None);
         assert_eq!(task_in(b""), None);
     }

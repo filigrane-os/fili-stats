@@ -5,7 +5,8 @@
 - Network counter in the kernel (`fili-stats traffic`, runit service `fili-stats`, optional): UDP and QUIC, short
   connections and the services of root now have a name instead of "traffic of no known program".
 - The kernel keeps the name of the program and its parents with each connection: the traffic of one that starts and ends
-  between two samples (a `curl`, a `git push`) goes to the program behind it.
+  between two samples (a `curl`, a `git push`) goes to the program behind it,
+  even when that one has ended too.
 - A multiplexer (herdr, tmux) has its own line, apart from the terminal it runs in.
 - A program that works in bursts is described as such ("6 s of CPU every 2 min") instead of by its average.
 - A program that has been busy for hours is followed through a short pause, and reported as still going.
