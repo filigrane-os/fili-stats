@@ -285,8 +285,10 @@ pub fn group_of(pid: u32, procs: &HashMap<u32, Proc>, names: &mut HashMap<(u32, 
         return match below {
             Some(&p) => gid(Kind::Terminal, name_of(p, names)),
             None => {
-                let top = chain[..=t].iter().find(|&&p| TERMINALS.contains(&comm(p))).copied().unwrap_or(chain[t]);
-                gid(Kind::App, name_of(top, names))
+                // A multiplexer keeps its name inside a terminal; the daemon of a terminal is that terminal
+                let daemon = t > 0 && TERMINALS.contains(&comm(chain[t - 1])) && comm(chain[t]).starts_with(comm(chain[t - 1]));
+                let top = if daemon { t - 1 } else { t };
+                gid(Kind::App, name_of(chain[top], names))
             }
         };
     }
@@ -446,7 +448,8 @@ mod tests {
     fn an_ended_program_belongs_to_the_one_behind_it() {
         let procs = HashMap::from([
             (1, p(0, "runit")),
-            (10, p(1, "herdr")),
+            (9, p(1, "fili-term")),
+            (10, p(9, "herdr")),
             (11, p(10, "zsh")),
             (12, p(11, "claude")),
             (20, p(1, "runsvdir")),
@@ -456,7 +459,7 @@ mod tests {
             let g = group_of_ended(name, parents, &procs);
             format!("{} {}", g.kind, g.name)
         };
-        assert_eq!(group("curl", &[10, 1, 0]), "a herdr"); // started by the multiplexer itself
+        assert_eq!(group("curl", &[10, 9, 1]), "a herdr"); // started by the multiplexer itself
         assert_eq!(group("curl", &[11, 10, 1]), "t curl"); // typed in its shell
         assert_eq!(group("ssh", &[900, 901, 12, 11, 10, 1]), "t claude"); // git and its shell have ended too
         assert_eq!(group("curl", &[902, 30, 1]), "a updater");
