@@ -55,7 +55,7 @@ uninstall:
 	-rmdir $(DESTDIR)$(SVDIR)/fili-stats
 	rm -f $(DESTDIR)$(BINDIR)/fili-stats $(DESTDIR)$(BINDIR)/fili-stats-window $(DESTDIR)$(BINDIR)/sismographe
 	rm -f $(DESTDIR)$(DATADIR)/applications/fili-stats.desktop $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fili-stats.svg
-	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-stats.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-stats.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-stats.md
+	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-stats.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-stats.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-stats.md $(DESTDIR)$(DATADIR)/filigrane/shell/firewall/fili-stats.toml $(DESTDIR)$(DATADIR)/filigrane/shell/firewall/fili-stats-window.toml
 	for f in module.toml StatsModule.qml StatsPanel.qml i18n/fr.json; do rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/stats/$$f; done
 	-rmdir $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/stats/i18n $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/stats
 	for f in LICENSE licenses/*; do rm -f $(DESTDIR)$(DATADIR)/licenses/fili-stats/$$(basename $$f); done
