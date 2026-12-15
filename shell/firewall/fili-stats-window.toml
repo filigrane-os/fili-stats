@@ -1,0 +1,3 @@
+allow = "none"
+why = "Reads the activity of this computer, nothing outside it."
+why_fr = "Lit l'activité de cet ordinateur, rien au-dehors."
