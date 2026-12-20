@@ -5,9 +5,14 @@ pub mod btf;
 pub mod collect;
 pub mod insight;
 pub mod machine;
+// Kernel interfaces (netlink, bpf): each unsafe block says why it holds
+#[allow(unsafe_code)]
 pub mod net;
 pub mod procs;
 pub mod report;
 pub mod store;
+#[allow(unsafe_code)]
+pub mod sys;
+#[allow(unsafe_code)]
 pub mod traffic;
 pub mod versions;

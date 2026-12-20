@@ -14,8 +14,10 @@
 // - under `conmon`: "containers";
 // - otherwise the first program that is not a shell or a wrapper; a `sh -c SCRIPT` is named after the first
 //   program of its script (`while :; do quickshell; ...` -> quickshell).
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact
+#![allow(clippy::cast_precision_loss)]
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::Read,
 };
@@ -111,7 +113,7 @@ pub fn parse_stat(stat: &str, page_kb: u64) -> Option<Proc> {
     }
     let n = |i: usize| f[i].parse::<u64>().unwrap_or(0);
     Some(Proc {
-        ppid: n(1) as u32,
+        ppid: u32::try_from(n(1)).unwrap_or(0),
         comm: stat[a + 1..b].to_string(),
         start: n(19),
         ticks: n(11) + n(12),
@@ -130,13 +132,11 @@ pub fn parse_io(io: &str) -> (u64, u64) {
 }
 
 pub fn page_kb() -> u64 {
-    // SAFETY: sysconf has no precondition
-    (unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 / 1024).max(1)
+    (crate::sys::sysconf(libc::_SC_PAGESIZE) / 1024).max(1)
 }
 
 pub fn clock_hz() -> u64 {
-    // SAFETY: sysconf has no precondition
-    (unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64).max(1)
+    crate::sys::sysconf(libc::_SC_CLK_TCK)
 }
 
 pub fn pids() -> Vec<u32> {
@@ -146,13 +146,8 @@ pub fn pids() -> Vec<u32> {
 
 // All processes. `no_io` remembers the processes whose io file cannot be read (other users), to skip them. A process
 // that used no CPU since `prev` keeps its former disk counters: they are cumulative, so nothing is lost, only later.
-pub fn scan(
-    page_kb: u64,
-    buf: &mut String,
-    prev: &HashMap<u32, Proc>,
-    no_io: &mut HashMap<(u32, u64), ()>,
-) -> HashMap<u32, Proc> {
-    let mut out = HashMap::new();
+pub fn scan(page_kb: u64, buf: &mut String, prev: &HashMap<u32, Proc>, no_io: &mut HashSet<(u32, u64)>) -> HashMap<u32, Proc> {
+    let mut out = HashMap::default();
     for pid in pids() {
         if !read_into(&format!("/proc/{pid}/stat"), buf) {
             continue;
@@ -162,16 +157,16 @@ pub fn scan(
         let idle = prev.get(&pid).filter(|q| q.start == p.start && q.ticks == p.ticks);
         if let Some(q) = idle {
             (p.rd, p.wr) = (q.rd, q.wr);
-        } else if !kernel && !no_io.contains_key(&(pid, p.start)) {
+        } else if !kernel && !no_io.contains(&(pid, p.start)) {
             if read_into(&format!("/proc/{pid}/io"), buf) {
                 (p.rd, p.wr) = parse_io(buf);
             } else {
-                no_io.insert((pid, p.start), ());
+                no_io.insert((pid, p.start));
             }
         }
         out.insert(pid, p);
     }
-    no_io.retain(|(pid, start), _| out.get(pid).is_some_and(|p| p.start == *start));
+    no_io.retain(|(pid, start)| out.get(pid).is_some_and(|p| p.start == *start));
     out
 }
 
@@ -252,7 +247,7 @@ pub fn group_of(pid: u32, procs: &HashMap<u32, Proc>, names: &mut HashMap<(u32, 
         cur = q.ppid;
     }
     chain.reverse();
-    let comm = |pid: u32| procs.get(&pid).map(|p| p.comm.as_str()).unwrap_or("");
+    let comm = |pid: u32| procs.get(&pid).map_or("", |p| p.comm.as_str());
     let name_of = |pid: u32, names: &mut HashMap<(u32, u64), String>| {
         let key = (pid, procs.get(&pid).map_or(0, |p| p.start));
         names.entry(key).or_insert_with(|| proc_name(pid, comm(pid))).clone()
@@ -267,29 +262,27 @@ pub fn group_of(pid: u32, procs: &HashMap<u32, Proc>, names: &mut HashMap<(u32, 
         // runsvdir -> runsv NAME -> service (or login session)
         let Some(&runsv) = chain.get(1) else { return gid(Kind::Service, "runsvdir".into()) };
         let login = chain.iter().position(|&p| comm(p) == "login");
-        match login {
-            Some(i) => from = i + 1,
-            None => {
-                let key = (runsv, procs.get(&runsv).map_or(0, |p| p.start));
-                let service = names
-                    .entry(key)
-                    .or_insert_with(|| cmdline(runsv).get(1).map(|s| clean(basename(s))).unwrap_or_else(|| "runsv".into()))
-                    .clone();
-                return gid(Kind::Service, service);
-            }
+        if let Some(i) = login {
+            from = i + 1;
+        } else {
+            let key = (runsv, procs.get(&runsv).map_or(0, |p| p.start));
+            let service = names
+                .entry(key)
+                .or_insert_with(|| cmdline(runsv).get(1).map_or_else(|| "runsv".into(), |s| clean(basename(s))))
+                .clone();
+            return gid(Kind::Service, service);
         }
     }
     // Last terminal of the chain: what runs below its shell is grouped by its own name
     if let Some(t) = chain.iter().rposition(|&p| TERMINALS.contains(&comm(p))) {
         let below = chain[t + 1..].iter().find(|&&p| !SHELLS.contains(&comm(p)) && !TERMINALS.contains(&comm(p)));
-        return match below {
-            Some(&p) => gid(Kind::Terminal, name_of(p, names)),
-            None => {
-                // A multiplexer keeps its name inside a terminal; the daemon of a terminal is that terminal
-                let daemon = t > 0 && TERMINALS.contains(&comm(chain[t - 1])) && comm(chain[t]).starts_with(comm(chain[t - 1]));
-                let top = if daemon { t - 1 } else { t };
-                gid(Kind::App, name_of(chain[top], names))
-            }
+        return if let Some(&p) = below {
+            gid(Kind::Terminal, name_of(p, names))
+        } else {
+            // A multiplexer keeps its name inside a terminal; the daemon of a terminal is that terminal
+            let daemon = t > 0 && TERMINALS.contains(&comm(chain[t - 1])) && comm(chain[t]).starts_with(comm(chain[t - 1]));
+            let top = if daemon { t - 1 } else { t };
+            gid(Kind::App, name_of(chain[top], names))
         };
     }
     for &p in &chain[from.min(chain.len())..] {
@@ -334,8 +327,8 @@ pub fn group_of_ended(name: &str, parents: &[(u32, Option<String>)], procs: &Has
     let ended = parents[..living].iter().filter(|(pid, _)| *pid > 1).filter_map(|(_, name)| name.as_deref());
     let ended: Vec<&str> = std::iter::once(name).chain(ended).collect();
     let mut cur = parents.get(living).map_or(1, |(pid, _)| *pid);
-    let number = |i: usize| u32::MAX - i as u32;
-    let mut chain = HashMap::new();
+    let number = |i: usize| u32::MAX - u32::try_from(i).unwrap_or(u32::MAX);
+    let mut chain = HashMap::default();
     for (i, comm) in ended.iter().enumerate() {
         let ppid = if i + 1 < ended.len() { number(i + 1) } else { cur };
         chain.insert(number(i), Proc { ppid, comm: (*comm).into(), ..Default::default() });
@@ -485,42 +478,42 @@ mod tests {
     fn groups() {
         let procs: HashMap<u32, Proc> = [
             (2, p(0, "kthreadd")),
-            (5000050, p(2, "kworker/0:1")),
-            (5000889, p(1, "runsvdir")),
-            (5000904, p(5000889, "runsv")),
-            (5000905, p(5000904, "login")),
-            (5000906, p(5000905, "zsh")),
-            (5000907, p(5000906, "dbus-run-sessio")),
-            (5000908, p(5000907, "niri")),
-            (5000910, p(5000889, "runsv")),
-            (5000911, p(5000910, "vlogger")),
-            (5002586, p(1, "fili-term")),
-            (5002588, p(5002586, "fili-term-daemo")),
-            (5002621, p(5002588, "zsh")),
-            (5003637, p(5002621, "claude")),
-            (5003700, p(5003637, "zsh")),
-            (5003701, p(5003700, "gh")),
-            (5002647, p(5002588, "zsh")),
-            (5001233, p(1, "pipewire")),
-            (5007000, p(1, "conmon")),
-            (5007001, p(5007000, "postgres")),
+            (5_000_050, p(2, "kworker/0:1")),
+            (5_000_889, p(1, "runsvdir")),
+            (5_000_904, p(5_000_889, "runsv")),
+            (5_000_905, p(5_000_904, "login")),
+            (5_000_906, p(5_000_905, "zsh")),
+            (5_000_907, p(5_000_906, "dbus-run-sessio")),
+            (5_000_908, p(5_000_907, "niri")),
+            (5_000_910, p(5_000_889, "runsv")),
+            (5_000_911, p(5_000_910, "vlogger")),
+            (5_002_586, p(1, "fili-term")),
+            (5_002_588, p(5_002_586, "fili-term-daemo")),
+            (5_002_621, p(5_002_588, "zsh")),
+            (5_003_637, p(5_002_621, "claude")),
+            (5_003_700, p(5_003_637, "zsh")),
+            (5_003_701, p(5_003_700, "gh")),
+            (5_002_647, p(5_002_588, "zsh")),
+            (5_001_233, p(1, "pipewire")),
+            (5_007_000, p(1, "conmon")),
+            (5_007_001, p(5_007_000, "postgres")),
         ]
         .into_iter()
         .collect();
         let mut names = HashMap::new();
-        names.insert((5000910, 0), "dhcpcd".to_string()); // runsv name, normally from its cmdline
+        names.insert((5_000_910, 0), "dhcpcd".to_string()); // runsv name, normally from its cmdline
         let mut g = |pid| {
             let g = group_of(pid, &procs, &mut names);
             format!("{}:{}", g.kind, g.name)
         };
-        assert_eq!(g(5000050), "k:kernel");
-        assert_eq!(g(5000908), "a:niri");
-        assert_eq!(g(5000911), "s:dhcpcd");
-        assert_eq!(g(5003701), "t:claude");
-        assert_eq!(g(5002647), "a:fili-term");
-        assert_eq!(g(5002588), "a:fili-term");
-        assert_eq!(g(5001233), "a:pipewire");
-        assert_eq!(g(5007001), "c:containers");
+        assert_eq!(g(5_000_050), "k:kernel");
+        assert_eq!(g(5_000_908), "a:niri");
+        assert_eq!(g(5_000_911), "s:dhcpcd");
+        assert_eq!(g(5_003_701), "t:claude");
+        assert_eq!(g(5_002_647), "a:fili-term");
+        assert_eq!(g(5_002_588), "a:fili-term");
+        assert_eq!(g(5_001_233), "a:pipewire");
+        assert_eq!(g(5_007_001), "c:containers");
     }
 
     #[test]

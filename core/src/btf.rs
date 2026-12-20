@@ -1,5 +1,9 @@
 // Where the running kernel keeps the parent and the number of a process: read once, when the counter is loaded, from the
 // description of its own types (/sys/kernel/btf/vmlinux). It changes from one kernel to the next, so it cannot be written down.
+// Kernel ABI: the structures of netlink and bpf fix the integer widths; every value cast fits them
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+
+const STRUCT: u32 = 4;
 use std::fs;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,7 +30,6 @@ fn task_in(b: &[u8]) -> Option<Task> {
         let at = strings + name as usize;
         b.get(at..at + s.len()) == Some(s.as_bytes()) && b.get(at + s.len()) == Some(&0)
     };
-    const STRUCT: u32 = 4;
     let mut at = types;
     while at < types + types_len {
         let (name, info) = (u32_at(at)?, u32_at(at + 4)?);

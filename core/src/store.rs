@@ -14,7 +14,15 @@
 //                                             link (<client kind>:<name> <local server kind>:<name> <bytes>)
 // Downsampled files have the same lines, one T per bucket, every group written, rss = mean and rss_max = peak.
 // bg_cpu, bg_wr: the part of cpu_ticks and wr of the samples without the focus, lost otherwise in a bucket half in use.
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact
+// Short names follow the formulas and the file format: t time, dt its step, n count, g group, d detail
+#![allow(clippy::many_single_char_names)]
+#![allow(clippy::cast_precision_loss)]
+// Dates: seconds and days since 1970 fit an i64, the fields of the civil calendar a u32; the averages of the compacted
+// samples are at most the largest sample, so they fit back in a u64
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 use crate::procs::GroupId;
+use std::fmt::Write as _;
 use std::{
     collections::BTreeMap,
     env,
@@ -27,8 +35,7 @@ pub const VERSION: u32 = 1;
 
 pub fn dir() -> PathBuf {
     let state = env::var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".local/state"));
+        .map_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".local/state"), PathBuf::from);
     state.join("filigrane/fili-stats")
 }
 
@@ -146,38 +153,36 @@ pub struct Tick {
 // ---- writing ----
 
 pub fn header(out: &mut String, hz: u64, step: u64) {
-    out.push_str(&format!("H {VERSION} {hz} {step}\n"));
+    let _ = writeln!(out, "H {VERSION} {hz} {step}");
 }
 
 pub fn line_t(out: &mut String, t: u64, dt_ms: u64, key: bool) {
-    out.push_str(&format!("T {t} {dt_ms} {}\n", key as u8));
+    let _ = writeln!(out, "T {t} {dt_ms} {}", u8::from(key));
 }
 
 pub fn line_m(out: &mut String, m: &Machine) {
     out.push('M');
     for v in m.fields() {
-        out.push_str(&format!(" {v}"));
+        let _ = write!(out, " {v}");
     }
     out.push('\n');
 }
 
 pub fn line_g(out: &mut String, g: &GroupId, r: &GroupRow, bucket: bool) {
-    out.push_str(&format!(
-        "G {} {} {} {} {} {} {} {} {} {}",
-        g.kind, g.name, r.cpu, r.rss, r.rd, r.wr, r.rx, r.tx, r.procs, r.focus_s
-    ));
+    let _ =
+        write!(out, "G {} {} {} {} {} {} {} {} {} {}", g.kind, g.name, r.cpu, r.rss, r.rd, r.wr, r.rx, r.tx, r.procs, r.focus_s);
     if bucket {
-        out.push_str(&format!(" {} {} {}", r.rss_max, r.bg_cpu, r.bg_wr));
+        let _ = write!(out, " {} {} {}", r.rss_max, r.bg_cpu, r.bg_wr);
     }
     out.push('\n');
 }
 
 pub fn line_k(out: &mut String, g: &GroupId, d: &Detail) {
-    out.push_str(&format!("K {} {} {} {} {} {} {} {}\n", g.kind, g.name, d.own, d.swap, d.threads, d.fds, d.wake, d.gpu_ms));
+    let _ = writeln!(out, "K {} {} {} {} {} {} {} {}", g.kind, g.name, d.own, d.swap, d.threads, d.fds, d.wake, d.gpu_ms);
 }
 
 pub fn line_e(out: &mut String, t: u64, kind: &str, detail: &str) {
-    out.push_str(&format!("E {t} {kind} {detail}\n"));
+    let _ = writeln!(out, "E {t} {kind} {detail}");
 }
 
 // Appends text to the file of one day, with a header when the file is new
@@ -202,15 +207,15 @@ pub fn day_of(t: u64) -> String {
 }
 
 fn civil(z: i64) -> (i64, u32, u32) {
-    let z = z + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + (m <= 2) as i64, m, d)
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 // Days since 1970-01-01 of "YYYY-MM-DD"
@@ -223,7 +228,7 @@ pub fn days_of(day: &str) -> Option<i64> {
     let mp = if m > 2 { m - 3 } else { m + 9 };
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146097 + doe - 719468)
+    Some(era * 146_097 + doe - 719_468)
 }
 
 // ---- reading ----
@@ -360,12 +365,12 @@ pub fn read(dir: &Path, from: u64, to: u64, mut f: impl FnMut(&Tick), mut ev: im
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let mut keep = |t: &Tick| {
             if t.t >= from && t.t <= to {
-                f(t)
+                f(t);
             }
         };
         let mut keep_ev = |e: Event| {
             if e.t >= from && e.t <= to {
-                ev(e)
+                ev(e);
             }
         };
         for l in text.lines() {
@@ -428,8 +433,8 @@ pub fn downsample(text: &str, step: u64) -> String {
         m.bat_mw += x.bat_mw; // sums of instant values: divided by the count below
         m.temp_c += x.temp_c;
         m.freq_mhz += x.freq_mhz;
-        *mem_dt += x.mem_kb as u128 * w as u128;
-        *swap_dt += x.swap_kb as u128 * w as u128;
+        *mem_dt += u128::from(x.mem_kb) * u128::from(w);
+        *swap_dt += u128::from(x.swap_kb) * u128::from(w);
         m.mem_kb = m.mem_kb.max(x.mem_kb); // peak, replaced by the mean below
         for (g, row) in &t.groups {
             let a = groups.entry(g.clone()).or_default();
@@ -443,7 +448,7 @@ pub fn downsample(text: &str, step: u64) -> String {
             a.row.bg_wr += row.bg_wr;
             a.row.procs = a.row.procs.max(row.procs);
             a.row.rss_max = a.row.rss_max.max(row.rss_max.max(row.rss));
-            a.rss_dt += row.rss as u128 * w as u128;
+            a.rss_dt += u128::from(row.rss) * u128::from(w);
             a.seen_ms += w;
         }
         for (g, d) in &t.detail {
@@ -468,7 +473,7 @@ pub fn downsample(text: &str, step: u64) -> String {
     header(&mut out, hz, step);
     for (b, Bucket { dt, mut m, mem_dt, swap_dt, groups, details, n }) in buckets {
         let n = n.max(1);
-        let all_w = (dt.max(1)) as u128;
+        let all_w = u128::from(dt.max(1));
         m.mem_kb = (mem_dt / all_w) as u64;
         m.swap_kb = (swap_dt / all_w) as u64;
         m.bat_mw /= n;
@@ -477,7 +482,7 @@ pub fn downsample(text: &str, step: u64) -> String {
         line_t(&mut out, b, dt, true);
         line_m(&mut out, &m);
         for (g, mut a) in groups {
-            a.row.rss = (a.rss_dt / a.seen_ms.max(1) as u128) as u64;
+            a.row.rss = (a.rss_dt / u128::from(a.seen_ms.max(1))) as u64;
             if a.row.procs == 0 && !matches!(g.kind, 'u' | 'o') {
                 continue; // ended before this bucket
             }

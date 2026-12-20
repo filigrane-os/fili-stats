@@ -12,5 +12,8 @@ name = "fili_stats"
 name = "fili-stats"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 libc = "0.2.191"

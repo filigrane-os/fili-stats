@@ -30,11 +30,7 @@ machine metrics: cpu mem swap psi-cpu psi-mem psi-mem-full psi-io rx tx battery 
 fn main() {
     // `fili-stats top | head` ends quietly: Rust ignores SIGPIPE, and println! then panics. SIGCHLD: the collector ignores
     // it and `check` inherits that, but the fili-incident it starts has to wait for its own children
-    // SAFETY: default dispositions, before any thread
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
-    }
+    fili_stats::sys::default_signals();
     let args: Vec<String> = env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or(&[]);
     let code = match args.first().map(String::as_str) {
@@ -56,14 +52,14 @@ fn main() {
         Some("status") => report::status(rest),
         Some("traffic") => traffic::command(rest),
         Some("compact") => {
-            let n = store::compact(&store::dir(), collect::now() as i64 / 86400);
+            let n = store::compact(&store::dir(), i64::try_from(collect::now() / 86_400).unwrap_or(i64::MAX));
             println!("{n} file(s) downsampled or removed");
             0
         }
         Some("fast") => {
             let dir = store::dir();
-            let ok = fs::create_dir_all(&dir).and_then(|_| fs::write(dir.join("fast"), b"")).is_ok();
-            if ok { 0 } else { 1 }
+            let ok = fs::create_dir_all(&dir).and_then(|()| fs::write(dir.join("fast"), b"")).is_ok();
+            i32::from(!ok)
         }
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");

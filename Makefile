@@ -2,7 +2,7 @@
 #
 #   make                build the release binary
 #   make test           unit tests, translations, bar menu, ctl catalog
-#   make check          formatting, then make test
+#   make check          formatting, clippy (pedantic, warnings are errors), then make test
 #   make dev run        quick build without link-time optimisation, then the window with the QML read from the sources
 #   sudo make install   install under /usr/local (PREFIX=/usr for a system package)
 #   make install-data   everything but the programs (launcher, icon, licences, what the shell reads)
@@ -32,6 +32,7 @@ test: build
 
 check:
 	$(CARGO) fmt --all --check
+	$(CARGO) clippy --workspace --release --locked --all-targets -- -D warnings
 	$(MAKE) test
 
 install: build install-data

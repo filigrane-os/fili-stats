@@ -1,10 +1,21 @@
 // Reading commands: top, series, events, status. Text for people, --json for programs (window, Lia, scripts).
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact; the casts back to integers are of
+// rounded averages and ratios, never negative, and saturate in Rust anyway
+// Short names follow the formulas and the file format: t time, dt its step, n count, g group, d detail
+#![allow(clippy::many_single_char_names)]
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use crate::{
     collect::now,
     procs::{self, GroupId, Kind},
     store::{self, Event, Tick},
 };
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::fmt::Write as _;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::Duration,
+};
 
 // "90s", "30m", "6h", "7d", "2w"
 pub fn duration(s: &str) -> Option<u64> {
@@ -27,7 +38,9 @@ pub fn json_str(s: &str) -> String {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
             c => o.push(c),
         }
     }
@@ -36,17 +49,12 @@ pub fn json_str(s: &str) -> String {
 }
 
 pub fn num(v: f64) -> String {
-    if v.is_finite() { format!("{:.3}", v).trim_end_matches('0').trim_end_matches('.').to_string() } else { "null".into() }
+    if v.is_finite() { format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_string() } else { "null".into() }
 }
 
 pub fn local_time(t: u64) -> String {
-    // SAFETY: localtime_r writes into the local tm
-    unsafe {
-        let tt = t as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&tt, &mut tm);
-        format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
-    }
+    let tm = crate::sys::local_tm(t);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
 // Asks the collector to write what it holds in memory, and waits for it (at most half a second)
@@ -54,8 +62,7 @@ pub fn request_flush(dir: &Path) {
     let Some(pid) = collector_pid(dir) else { return };
     let path = dir.join(format!("{}.log", store::day_of(now())));
     let before = fs::metadata(&path).and_then(|m| m.modified()).ok();
-    // SAFETY: kill with a pid read from the collector's lock file
-    unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) };
+    crate::sys::signal_usr1(pid);
     for _ in 0..25 {
         std::thread::sleep(Duration::from_millis(20));
         if fs::metadata(&path).and_then(|m| m.modified()).ok() != before {
@@ -146,9 +153,10 @@ pub fn totals(dir: &Path, from: u64, to: u64) -> (BTreeMap<GroupId, Totals>, f64
 }
 
 fn mib(b: u64) -> f64 {
-    b as f64 / 1048576.0
+    b as f64 / 1_048_576.0
 }
 
+#[allow(clippy::too_many_lines)] // a command: arguments, reading, then text or JSON
 pub fn top(args: &[String]) -> i32 {
     let mut since = 86400;
     let mut by = "cpu".to_string();
@@ -272,14 +280,15 @@ pub fn human(s: u64) -> String {
     }
 }
 
-fn find_group(name: &str, map: &BTreeMap<GroupId, ()>) -> Option<GroupId> {
+fn find_group(name: &str, known: &BTreeSet<GroupId>) -> Option<GroupId> {
     if let Some((k, n)) = name.split_once(':') {
         return Some(GroupId { kind: k.chars().next()?, name: n.to_string() });
     }
-    map.keys().find(|g| g.name == name).cloned().or_else(|| Some(GroupId { kind: 'a', name: name.into() }))
+    known.iter().find(|g| g.name == name).cloned().or_else(|| Some(GroupId { kind: 'a', name: name.into() }))
 }
 
 // One metric over time, in buckets of `step` seconds
+#[allow(clippy::too_many_lines)] // a command: arguments, reading, then text or JSON
 pub fn series(args: &[String]) -> i32 {
     let (Some(name), Some(metric)) = (args.first(), args.get(1)) else {
         eprintln!("usage: fili-stats series NAME|machine METRIC [--since 1d] [--step 5m]");
@@ -307,9 +316,9 @@ pub fn series(args: &[String]) -> i32 {
     let from = to.saturating_sub(since);
     let machine = name == "machine";
     // first pass only to resolve a bare name to its kind
-    let mut known: BTreeMap<GroupId, ()> = BTreeMap::new();
+    let mut known: BTreeSet<GroupId> = BTreeSet::new();
     if !machine && !name.contains(':') {
-        store::read(&dir, from, to, |t: &Tick| known.extend(t.groups.keys().map(|g| (g.clone(), ()))), |_| {});
+        store::read(&dir, from, to, |t: &Tick| known.extend(t.groups.keys().cloned()), |_| {});
     }
     let gid = if machine { None } else { find_group(name, &known) };
     let Some(unit) = unit_of(machine, metric) else {
@@ -400,6 +409,7 @@ pub fn series(args: &[String]) -> i32 {
     0
 }
 
+#[allow(clippy::match_same_arms)] // one line per metric family, the machine's and the groups' apart
 fn unit_of(machine: bool, metric: &str) -> Option<&'static str> {
     Some(match (machine, metric) {
         (true, "cpu") => "% of all CPUs",
@@ -516,7 +526,7 @@ pub fn status(args: &[String]) -> i32 {
     println!(
         "Data: {} day(s), {:.1} MiB in {}{}",
         days.len(),
-        size as f64 / 1048576.0,
+        size as f64 / 1_048_576.0,
         dir.display(),
         match (days.first(), days.last()) {
             (Some(a), Some(b)) => format!(", {a} to {b}"),
@@ -534,8 +544,8 @@ mod tests {
     fn durations() {
         assert_eq!(duration("90"), Some(90));
         assert_eq!(duration("30m"), Some(1800));
-        assert_eq!(duration("7d"), Some(604800));
-        assert_eq!(duration("2w"), Some(1209600));
+        assert_eq!(duration("7d"), Some(604_800));
+        assert_eq!(duration("2w"), Some(1_209_600));
         assert_eq!(duration("x"), None);
     }
 

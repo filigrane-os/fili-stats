@@ -1,5 +1,10 @@
 //! What the window shows for a period: the measures of the collector in about 150 steps, read in one pass, then served as
 //! JSON (the overview and the tables at once, the page of an application when it is opened).
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact; the casts back to integers are of
+// rounded averages and ratios, never negative, and saturate in Rust anyway
+// Short names follow the formulas and the file format: t time, dt its step, n count, g group, d detail
+#![allow(clippy::many_single_char_names)]
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 use crate::names::Names;
 use fili_stats::{
@@ -124,13 +129,9 @@ pub struct Data {
 }
 
 /// Local day (counted from 1970) and hour
+#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // seconds since 1970 fit an i64; the hour is 0 to 23
 fn local(t: u64) -> (i64, u32) {
-    // SAFETY: localtime_r writes into the local tm
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&(t as libc::time_t), &mut tm);
-        tm
-    };
+    let tm = fili_stats::sys::local_tm(t);
     let s = t as i64 + tm.tm_gmtoff;
     (s.div_euclid(DAY as i64), tm.tm_hour as u32)
 }
@@ -140,6 +141,7 @@ fn group_id(text: &str) -> Option<GroupId> {
     Some(GroupId { kind: kind.chars().next()?, name: name.into() })
 }
 
+#[allow(clippy::too_many_lines)] // one pass over the history, a branch per kind of line
 pub fn load(dir: &Path, now: u64, p: Period) -> Data {
     struct Work {
         d: Data,
@@ -286,7 +288,7 @@ impl Data {
     }
 
     fn series(&self, g: &Group, metric: &str, f: Pick) -> Value {
-        g.cells.iter().enumerate().map(|(i, c)| self.scale(i, f(c) as f64, metric)).collect()
+        g.cells.iter().enumerate().map(|(i, c)| self.scale(i, f64::from(f(c)), metric)).collect()
     }
 
     /// The applications drawn with a colour: the largest shares of the CPU, the memory and the traffic together
@@ -310,7 +312,7 @@ impl Data {
     fn rest(&self, top: &[GroupId], metric: &str, f: Pick) -> Value {
         let others: Vec<&Group> = self.groups.iter().filter(|(id, _)| !top.contains(id)).map(|(_, g)| g).collect();
         (0..self.moments.len())
-            .map(|i| self.scale(i, others.iter().filter_map(|g| g.cells.get(i)).map(|c| f(c) as f64).sum(), metric))
+            .map(|i| self.scale(i, others.iter().filter_map(|g| g.cells.get(i)).map(|c| f64::from(f(c))).sum(), metric))
             .collect()
     }
 
@@ -420,7 +422,7 @@ impl Data {
 }
 
 fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
 /// The versions of an application over the last month, the last one first
@@ -442,9 +444,9 @@ pub fn versions(dir: &Path, now: u64, id: &str) -> Value {
 pub fn findings(dir: &Path, now: u64, names: &Names) -> Value {
     let h = analysis::load(dir, now.saturating_sub(7 * DAY), now);
     analysis::findings(&h)
-        .iter()
+        .into_iter()
         .map(|f| {
-            let mut args = f.args.clone();
+            let mut args = f.args;
             if let ("heat", Some(program)) = (f.rule, args.get_mut(2)) {
                 *program = names.of(program);
             }

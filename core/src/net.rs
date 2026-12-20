@@ -8,6 +8,8 @@
 //     dumps goes to the last known owner of the same remote address (kept in memory only, never written).
 // What is left (UDP and QUIC, other protocols, unknown owners) is the "other traffic".
 // The netlink part comes from apps/bar-stats/src/traffic.rs.
+// Kernel ABI: the structures of netlink and bpf fix the integer widths; every value cast fits them
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 use std::{collections::HashMap, fs, mem};
 
 const TCPDIAG_GETSOCK: u16 = 18;
@@ -98,8 +100,8 @@ fn parse(buf: &[u8], out: &mut Vec<Sock>) -> Option<()> {
                         inode,
                         peer: (msg[24..40].try_into().unwrap(), u16::from_be_bytes([msg[6], msg[7]])),
                         uid,
-                        rx: count(u64_at(info, 128) + u32_at(info, 140) as u64 * headers),
-                        tx: count(u64_at(info, 120) + u32_at(info, 136) as u64 * headers),
+                        rx: count(u64_at(info, 128) + u64::from(u32_at(info, 140)) * headers),
+                        tx: count(u64_at(info, 120) + u64::from(u32_at(info, 136)) * headers),
                         scope,
                     });
                 }
@@ -137,7 +139,7 @@ pub fn sockets() -> Vec<Sock> {
             req.as_ptr().cast(),
             req.len(),
             0,
-            (&sa as *const libc::sockaddr_nl).cast(),
+            (&raw const sa).cast(),
             mem::size_of::<libc::sockaddr_nl>() as u32,
         );
         let mut buf = vec![0u8; 32768];
@@ -168,7 +170,7 @@ impl Closed {
                 return None;
             }
             for g in DESTROY_GROUPS {
-                let (p, len) = ((&g as *const libc::c_int).cast(), mem::size_of::<libc::c_int>() as u32);
+                let (p, len) = ((&raw const g).cast(), mem::size_of::<libc::c_int>() as u32);
                 if libc::setsockopt(fd, libc::SOL_NETLINK, libc::NETLINK_ADD_MEMBERSHIP, p, len) != 0 {
                     libc::close(fd);
                     return None;
