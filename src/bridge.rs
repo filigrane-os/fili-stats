@@ -1,5 +1,7 @@
 // Objects exposed to QML (module Fili.Stats): Fili, the environment (live theme, translations, window management, as in
 // every fili-* application), and Stats, which reads the files of the collector in a thread and hands them over as JSON.
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact
+#![allow(clippy::cast_precision_loss)]
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
@@ -198,11 +200,11 @@ fn ui_store(key: &str, value: &str) {
 
 // State of fili-theme ("light" or "dark"), like FiliTheme.qml of the fili-shell
 fn read_light() -> bool {
-    std::fs::read_to_string(state_dir().join("theme")).map(|t| t.trim() == "light").unwrap_or(false)
+    std::fs::read_to_string(state_dir().join("theme")).is_ok_and(|t| t.trim() == "light")
 }
 
 fn read_accent() -> String {
-    std::fs::read_to_string(state_dir().join("accent")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "default".into())
+    std::fs::read_to_string(state_dir().join("accent")).map_or_else(|_| "default".into(), |t| t.trim().to_string())
 }
 
 pub fn args() -> Vec<String> {
@@ -214,19 +216,11 @@ pub fn args() -> Vec<String> {
 fn watch_dir(dir: PathBuf, then: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
-        let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return };
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0
-            || unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) } < 0
-        {
+        let Some(mut events) = crate::sys::inotify(&dir, libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) else {
             return;
-        }
+        };
         let mut buf = [0u8; 4096];
-        loop {
-            if unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } <= 0 || !then() {
-                return;
-            }
-        }
+        while matches!(std::io::Read::read(&mut events, &mut buf), Ok(n) if n > 0) && then() {}
     });
 }
 
@@ -275,6 +269,8 @@ impl cxx_qt::Initialize for qobject::Fili {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Fili {
     pub fn reply(&self, id: i32, answer: &QString) {
         crate::ctl::reply(id, &answer.to_string());
@@ -343,7 +339,7 @@ impl qobject::Fili {
     }
 
     pub fn logs(&self, since: i32) -> QString {
-        let (seq, entries) = crate::logs::since(since.max(0) as u64);
+        let (seq, entries) = crate::logs::since(u64::from(since.max(0).unsigned_abs()));
         QString::from(&serde_json::json!({ "seq": seq, "entries": entries }).to_string())
     }
 
@@ -440,6 +436,8 @@ fn collector() -> String {
         .to_string()
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Stats {
     pub fn load(mut self: Pin<&mut Self>, period: &QString, all: bool) {
         let period = period.to_string();
@@ -450,6 +448,7 @@ impl qobject::Stats {
         }
         self.as_mut().rust_mut().loading = true;
         self.as_mut().loading_changed();
+        // The thread works on its own copy of the slots (a few ids) and hands it back; the names are shared (Arc)
         let mut slots = self.slots.clone();
         let names = self.names.clone();
         let qt = self.qt_thread();
@@ -465,6 +464,7 @@ impl qobject::Stats {
             let data = Arc::new(view::load(&dir, now, view::period(&period)));
             let text = data.overview(&mut slots, &names).to_string();
             let status = collector();
+            // Arc clones: the names and the data stay with the window after this thread ends
             let (kept, shown) = (names.clone(), data.clone());
             let _ = qt.queue(move |mut s| {
                 let app = if s.open.is_empty() { None } else { Some(shown.app(&s.open, &kept).to_string()) };
@@ -505,7 +505,7 @@ impl qobject::Stats {
         };
         {
             let mut r = self.as_mut().rust_mut();
-            r.open = id.clone();
+            r.open.clone_from(&id);
             r.app = QString::from(&page);
             r.versions = QString::from("null");
         }

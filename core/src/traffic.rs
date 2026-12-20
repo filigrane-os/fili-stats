@@ -4,6 +4,8 @@
 // port and no content is kept. The map is readable by everyone through bpffs, the collector opens it read only. Without it the
 // collector falls back on the TCP counters of sock_diag (net.rs).
 // The programs are written as instructions below: no compiler, no library, nothing to parse at run time.
+// Kernel ABI: the structures of netlink and bpf fix the integer widths; every value cast fits them
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 use crate::btf;
 use std::{
     ffi::CString,
@@ -107,7 +109,7 @@ fn pin(fd: &OwnedFd, name: &str) -> io::Result<()> {
 
 // struct bpf_insn: code, destination and source registers, offset, immediate
 fn op(code: u8, dst: u8, src: u8, off: i16, imm: i32) -> u64 {
-    code as u64 | ((dst | src << 4) as u64) << 8 | (off as u16 as u64) << 16 | (imm as u32 as u64) << 32
+    u64::from(code) | u64::from(dst | src << 4) << 8 | u64::from(off as u16) << 16 | u64::from(imm as u32) << 32
 }
 fn mov(dst: u8, src: u8) -> u64 {
     op(0xbf, dst, src, 0, 0)
@@ -157,7 +159,7 @@ const TASK: i16 = -144;
 
 // r1 = the map, r2 = the key
 fn map_and_key(map: RawFd) -> [u64; 4] {
-    [op(0x18, 1, 1, 0, map), 0, mov(2, 10), add_imm(2, KEY as i32)]
+    [op(0x18, 1, 1, 0, map), 0, mov(2, 10), add_imm(2, i32::from(KEY))]
 }
 
 // Each jump to the end is written as `0` offset, then fixed: the end is `r0 = 1; exit` (let the packet or the socket pass)
@@ -171,13 +173,13 @@ fn finish(mut code: Vec<u64>, jumps: &[usize]) -> Vec<u64> {
 
 // One packet: its bytes go to the field of the socket at `field` (0 received, 8 sent)
 fn count(map: RawFd, field: i16) -> Vec<u64> {
+    const IPV6: i32 = 0x86dd_u16.to_be() as i32;
     // struct __sk_buff: len 0, protocol 16, ifindex 40, gso_segs 164
     let mut c = vec![mov(6, 1), load32(2, 6, 40)];
     let mut to_end = vec![c.len()];
     c.push(op(0x15, 2, 0, 0, 1)); // the loopback interface is always the first
     c.extend([load32(7, 6, 0), add_imm(7, 14)]); // the Ethernet header is not in len
     // A packet joined from several frames has the headers of one: Ethernet 14, IPv4 20 or IPv6 40, TCP with its timestamps 32
-    const IPV6: i32 = 0x86dd_u16.to_be() as i32;
     c.extend([
         load32(8, 6, 164),
         op(0xb5, 8, 0, 7, 1),
@@ -200,7 +202,7 @@ fn count(map: RawFd, field: i16) -> Vec<u64> {
     c.extend([zero64(10, NEW), zero64(10, NEW + 8), zero64(10, NEW_COMM), zero64(10, NEW_COMM + 8)]);
     c.extend(no_parents());
     c.extend(map_and_key(map));
-    c.extend([mov(3, 10), add_imm(3, NEW as i32), mov_imm(4, 1), call(UPDATE)]); // 1: only if it is still absent
+    c.extend([mov(3, 10), add_imm(3, i32::from(NEW)), mov_imm(4, 1), call(UPDATE)]); // 1: only if it is still absent
     c.extend(map_and_key(map));
     c.push(call(LOOKUP));
     to_end.push(c.len());
@@ -216,7 +218,7 @@ fn no_parents() -> [u64; PARENTS / 2 + 2 * NAMED] {
 
 // Copies `size` bytes of the kernel, at r7 + `from`, to the stack at `to`; zeroes when it cannot
 fn read_kernel(to: i16, size: i32, from: u32) -> [u64; 6] {
-    [mov(1, 10), add_imm(1, to as i32), mov_imm(2, size), mov(3, 7), add_imm(3, from as i32), call(READ_KERNEL)]
+    [mov(1, 10), add_imm(1, i32::from(to)), mov_imm(2, size), mov(3, 7), add_imm(3, from as i32), call(READ_KERNEL)]
 }
 
 // One new socket: who opens it, and from which programs when the place of the fields in the kernel is known
@@ -224,7 +226,7 @@ fn created(map: RawFd, task: Option<btf::Task>) -> Vec<u64> {
     let mut c = vec![call(SOCKET_COOKIE), store64(10, KEY, 0)];
     c.extend([call(CURRENT_PID), op(0x77, 0, 0, 0, 32), store32(10, NEW_PID, 0)]);
     c.extend([call(CURRENT_UID), store32(10, NEW_UID, 0), zero64(10, NEW), zero64(10, NEW + 8)]);
-    c.extend([mov(1, 10), add_imm(1, NEW_COMM as i32), mov_imm(2, 16), call(CURRENT_COMM)]);
+    c.extend([mov(1, 10), add_imm(1, i32::from(NEW_COMM)), mov_imm(2, 16), call(CURRENT_COMM)]);
     c.extend(no_parents());
     if let Some(task) = task {
         c.extend([call(CURRENT_TASK), mov(7, 0)]);
@@ -238,7 +240,7 @@ fn created(map: RawFd, task: Option<btf::Task>) -> Vec<u64> {
         }
     }
     c.extend(map_and_key(map));
-    c.extend([mov(3, 10), add_imm(3, NEW as i32), mov_imm(4, 0), call(UPDATE)]);
+    c.extend([mov(3, 10), add_imm(3, i32::from(NEW)), mov_imm(4, 0), call(UPDATE)]);
     finish(c, &[])
 }
 
@@ -270,12 +272,12 @@ fn step<T>(what: &str, r: io::Result<T>) -> io::Result<T> {
 }
 
 fn mount_bpffs() -> io::Result<()> {
-    const BPF_FS_MAGIC: i64 = 0xcafe4a11;
+    const BPF_FS_MAGIC: i64 = 0xcafe_4a11;
     let path = CString::new(BPFFS)?;
     // SAFETY: statfs fills the zeroed structure; mount reads constant strings
     unsafe {
         let mut s: libc::statfs = mem::zeroed();
-        if libc::statfs(path.as_ptr(), &mut s) == 0 && s.f_type as i64 == BPF_FS_MAGIC {
+        if libc::statfs(path.as_ptr(), &raw mut s) == 0 && s.f_type as i64 == BPF_FS_MAGIC {
             return Ok(());
         }
         let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
@@ -346,6 +348,7 @@ impl Counter {
 
     // Every socket of the map that carried something, by cookie; None when the kernel refuses. The map also keeps the ones that
     // never did (more than half of it, ended or local): they would only take memory
+    #[allow(clippy::large_stack_arrays)] // one batch of the kernel's lookup on the stack: no allocation at every sample
     pub fn read(&self) -> Option<Vec<(u64, Entry)>> {
         const CHUNK: usize = 512;
         let mut out = Vec::new();
@@ -396,7 +399,7 @@ pub fn command(args: &[String]) -> i32 {
         Some("show") => match Counter::open().and_then(|c| c.read()) {
             Some(mut list) => {
                 list.sort_by_key(|(_, e)| std::cmp::Reverse(e.rx + e.tx));
-                println!("{:>14} {:>14} {:>8} {:>6}  {}", "RECEIVED", "SENT", "PID", "USER", "PROGRAM [PARENTS]");
+                println!("{:>14} {:>14} {:>8} {:>6}  PROGRAM [PARENTS]", "RECEIVED", "SENT", "PID", "USER");
                 for (_, e) in &list {
                     println!(
                         "{:>14} {:>14} {:>8} {:>6}  {} {:?}",

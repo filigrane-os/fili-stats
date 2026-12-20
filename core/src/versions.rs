@@ -19,7 +19,7 @@ pub struct Versions {
 fn db() -> Option<PathBuf> {
     fs::read_dir(DB_DIR).ok()?.flatten().map(|e| e.path()).find(|p| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        name.starts_with("pkgdb-") && name.ends_with(".plist")
+        name.starts_with("pkgdb-") && std::path::Path::new(name).extension().is_some_and(|e| e == "plist")
     })
 }
 

@@ -11,6 +11,11 @@
 //   heat        the processor slowed itself down because it was too hot, or stayed close to it
 // A finding on the work of a local server names its main client: the cause is often there.
 // Commands typed in a terminal (kind t) are the work of the user: only the leak rule looks at them.
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact; the casts back to integers are of
+// rounded averages and ratios, never negative, and saturate in Rust anyway
+// Short names follow the formulas and the file format: t time, dt its step, n count, g group, d detail
+#![allow(clippy::many_single_char_names)]
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use crate::{
     machine::Sensors,
     procs::GroupId,
@@ -21,7 +26,7 @@ use std::{cell::RefCell, collections::BTreeMap, path::Path};
 const BUCKET: u64 = 300;
 const HOUR: f64 = 3600.0;
 const DAY: u64 = 86400;
-const MIB: f64 = 1048576.0;
+const MIB: f64 = 1_048_576.0;
 
 #[derive(Default, Clone, Copy)]
 pub struct Bucket {
@@ -158,9 +163,10 @@ pub fn fill(text: &str, args: &[String]) -> String {
 
 type Said = (&'static str, Vec<String>);
 fn say<const N: usize>(text: &'static str, args: [String; N]) -> Said {
-    (text, args.to_vec())
+    (text, args.into())
 }
 
+#[allow(clippy::too_many_lines)] // one pass over the history, a branch per kind of line
 pub fn load(dir: &Path, from: u64, to: u64) -> History {
     struct Work {
         h: History,
@@ -339,6 +345,7 @@ fn minutes(s: f64) -> String {
     if s >= 2.0 * HOUR { format!("{:.1} h", s / HOUR) } else { format!("{:.0} min", s / 60.0) }
 }
 
+#[allow(clippy::float_cmp)] // both sides are whole numbers of seconds, exact in f64
 fn interval(s: f64) -> String {
     if s < 600.0 && (s / 60.0).round() * 60.0 != (s / 30.0).round() * 30.0 { format!("{s:.0} s") } else { minutes(s) }
 }
@@ -398,7 +405,7 @@ pub fn findings(h: &History) -> Vec<Finding> {
                 let all: f64 = c.values().sum();
                 c.iter().find(|(_, bytes)| **bytes >= all * 0.66).map(|(g, _)| g.clone())
             });
-            out.push(Finding { rule, severity, group: Some(id.clone()), since, metric, text, args, client })
+            out.push(Finding { rule, severity, group: Some(id.clone()), since, metric, text, args, client });
         };
         leak(h, g, &mut add);
         if !matches!(id.kind, 'a' | 's') {
@@ -465,6 +472,8 @@ pub fn findings(h: &History) -> Vec<Finding> {
 
 type Add<'a> = dyn FnMut(&'static str, Severity, u64, &'static str, Said) + 'a;
 
+type Count = (&'static str, f64, fn(&Key) -> f64);
+
 fn leak(h: &History, g: &Group, add: &mut Add) {
     let (Some(first), Some(last)) = (g.keys.first(), g.keys.last()) else { return };
     // More processes explain more memory; an application that ended is not looked at
@@ -488,7 +497,6 @@ fn leak(h: &History, g: &Group, add: &mut Add) {
             ),
         );
     }
-    type Count = (&'static str, f64, fn(&Key) -> f64);
     let counts: [Count; 2] = [("fds", 200.0, |k| k.fds), ("threads", 50.0, |k| k.threads)];
     for (metric, floor, f) in counts {
         if let Some((a, b)) = rising(&points(f), 6.0)
@@ -664,11 +672,11 @@ mod tests {
 
     #[test]
     fn a_program_that_polls() {
-        let every = |n: u64| move |i: u64| i % n == 0;
+        let every = |n: u64| move |i: u64| i.is_multiple_of(n);
         let g = || Group { beats: beats(5.0, every(4)), buckets: flat(72, 12.5), ..Default::default() };
         let h = |clients| History { groups: [(id('a'), g())].into(), to: TO, clients, ..Default::default() };
         let list = findings(&h(BTreeMap::new()));
-        assert_eq!(list.iter().map(|f| f.message()).collect::<Vec<_>>(), ["works in bursts: 5.0 s of CPU every 2 min"]);
+        assert_eq!(list.iter().map(super::Finding::message).collect::<Vec<_>>(), ["works in bursts: 5.0 s of CPU every 2 min"]);
         // a local server: the program behind most of its traffic is named
         let who = |n: &str| GroupId { kind: 'a', name: n.into() };
         let list = findings(&h([(id('a'), [(who("mail"), 9e6), (who("other"), 1e6)].into())].into()));
@@ -712,7 +720,7 @@ mod tests {
             let mut s = String::new();
             for i in 0..n {
                 store::line_t(&mut s, TO - ago - (n - 1 - i) * 30, 30_000, i == 0);
-                store::line_m(&mut s, &store::Machine { throttle_ms, temp_c, ..Default::default() });
+                store::line_m(&mut s, &store::Machine { temp_c, throttle_ms, ..Default::default() });
                 let row = store::GroupRow { cpu: 100, procs: 1, ..Default::default() };
                 store::line_g(&mut s, &GroupId { kind: 't', name: "make".into() }, &row, false);
             }

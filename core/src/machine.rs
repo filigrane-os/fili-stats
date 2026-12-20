@@ -1,4 +1,6 @@
 // Whole machine: CPU, memory, pressure (PSI), battery, temperature, frequency, screen lock, focused window.
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact
+#![allow(clippy::cast_precision_loss)]
 use crate::procs::read_into;
 use std::{
     env, fs,
@@ -165,14 +167,13 @@ pub fn focused_pid() -> Option<u32> {
     let mut chunk = [0u8; 2048];
     loop {
         match s.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(n) => {
                 reply.extend_from_slice(&chunk[..n]);
                 if reply.ends_with(b"\n") {
                     break;
                 }
             }
-            Err(_) => break,
         }
     }
     json_u32(&String::from_utf8_lossy(&reply), "\"pid\":")
@@ -180,27 +181,20 @@ pub fn focused_pid() -> Option<u32> {
 
 fn json_u32(s: &str, key: &str) -> Option<u32> {
     let i = s.find(key)? + key.len();
-    let digits: String = s[i..].trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = s[i..].trim_start().chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
 
 // Seconds spent suspended since boot: BOOTTIME counts them, MONOTONIC does not
 pub fn suspended_s() -> u64 {
-    let clock = |id| {
-        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: valid pointer to a local timespec
-        unsafe { libc::clock_gettime(id, &mut ts) };
-        ts.tv_sec as u64
-    };
-    clock(libc::CLOCK_BOOTTIME).saturating_sub(clock(libc::CLOCK_MONOTONIC))
+    crate::sys::clock_s(libc::CLOCK_BOOTTIME).saturating_sub(crate::sys::clock_s(libc::CLOCK_MONOTONIC))
 }
 
 // CPU time offered between two samples, in ticks. The kernel restarts the idle counters of the cores it stopped for a
 // suspend, so the total can go back: the elapsed time of the cores replaces it, else the computer looks fully busy.
 pub fn cpu_total(before: u64, after: u64, dt_ms: u64) -> u64 {
-    // SAFETY: sysconf has no precondition
-    let (hz, cpus) = unsafe { (libc::sysconf(libc::_SC_CLK_TCK), libc::sysconf(libc::_SC_NPROCESSORS_ONLN)) };
-    offered(before, after, dt_ms * hz.max(1) as u64 * cpus.max(1) as u64 / 1000)
+    let (hz, cpus) = (crate::sys::sysconf(libc::_SC_CLK_TCK), crate::sys::sysconf(libc::_SC_NPROCESSORS_ONLN));
+    offered(before, after, dt_ms * hz * cpus / 1000)
 }
 
 fn offered(before: u64, after: u64, nominal: u64) -> u64 {

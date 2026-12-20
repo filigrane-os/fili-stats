@@ -1,11 +1,14 @@
 // The collector: one sample every 30 s (5 s while someone watches, see `fast`), a keyframe with the heavier details
 // every 10 minutes, the text appended to the file of the day every 10 minutes, downsampling every 6 hours.
 // One thread, nice 19, no timer between two samples.
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact
+#![allow(clippy::cast_precision_loss)]
 use crate::{
     machine::{self, Sensors},
     net::{self, Scope, Sock},
     procs::{self, GroupId, Kind, Proc},
     store::{self, Detail, GroupRow, Machine},
+    sys,
     traffic::{self, Counter, Entry},
     versions::Versions,
 };
@@ -13,7 +16,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, OpenOptions},
     io::Write,
-    os::unix::io::AsRawFd,
     path::Path,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -60,7 +62,7 @@ fn interval(dir: &Path) -> Duration {
 struct State {
     first: bool,
     prev: HashMap<u32, Proc>,
-    no_io: HashMap<(u32, u64), ()>,
+    no_io: HashSet<(u32, u64)>,
     names: HashMap<(u32, u64), String>,
     groups: HashMap<(u32, u64), GroupId>,
     socks: HashMap<u64, Sock>,                    // by cookie, at the last dump
@@ -100,26 +102,13 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    // SAFETY: flock on a descriptor we own
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if lock.try_lock().is_err() {
         eprintln!("fili-stats: the collector is already running");
         return 0;
     }
     let _ = lock.set_len(0);
     let _ = (&lock).write_all(format!("{}\n", std::process::id()).as_bytes());
-    // SAFETY: plain signal handlers that only store to atomics; nice and mallopt have no precondition
-    unsafe {
-        // Large blocks (the list of the sockets, every sample) go back to the system: by default glibc raises this limit once
-        // one is freed, then keeps them in the heap for good
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
-        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::signal(s, on_stop as *const () as libc::sighandler_t);
-        }
-        libc::signal(libc::SIGUSR1, on_flush as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN); // a niri socket that closes must not end the collector
-        libc::signal(libc::SIGCHLD, libc::SIG_IGN); // `check` is never waited for
-        libc::nice(19);
-    }
+    sys::collector_process(on_stop, on_flush);
 
     let (page_kb, hz) = (procs::page_kb(), procs::clock_hz());
     let sensors = Sensors::find();
@@ -136,7 +125,7 @@ pub fn run() -> i32 {
         if day != out_day && !out.is_empty() {
             flush(&dir, &out_day, hz, &mut out);
         }
-        out_day = day.clone();
+        out_day.clone_from(&day);
         let dt = last_tick.elapsed();
         last_tick = Instant::now();
         sample(&mut st, &sensors, page_kb, t, &day, dt, &mut buf, &mut out);
@@ -156,9 +145,7 @@ pub fn run() -> i32 {
         }
         // Sleep until the next sample; a signal ends the sleep early (nanosleep is never restarted)
         let wait = interval(&dir).saturating_sub(last_tick.elapsed());
-        let ts = libc::timespec { tv_sec: wait.as_secs() as libc::time_t, tv_nsec: wait.subsec_nanos() as libc::c_long };
-        // SAFETY: valid timespec; the remainder is not needed
-        unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
+        sys::sleep_until_signal(wait);
         while !STOP.load(Ordering::SeqCst) && FLUSH_NOW.load(Ordering::SeqCst) {
             FLUSH_NOW.store(false, Ordering::SeqCst);
             flush(&dir, &out_day, hz, &mut out);
@@ -167,9 +154,7 @@ pub fn run() -> i32 {
             if rest.is_zero() {
                 break;
             }
-            let ts = libc::timespec { tv_sec: rest.as_secs() as libc::time_t, tv_nsec: rest.subsec_nanos() as libc::c_long };
-            // SAFETY: as above
-            unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
+            sys::sleep_until_signal(rest);
         }
         if STOP.load(Ordering::SeqCst) {
             store::line_e(&mut out, now(), "collector", "stop");
@@ -195,11 +180,11 @@ fn flush(dir: &Path, day: &str, hz: u64, out: &mut String) {
     out.clear();
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one sample, step by step, in the order it is written
 fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt: Duration, buf: &mut String, out: &mut String) {
     let first = st.first;
     st.first = false;
-    let dt_ms = if first { 0 } else { dt.as_millis() as u64 };
+    let dt_ms = if first { 0 } else { u64::try_from(dt.as_millis()).unwrap_or(u64::MAX) };
     let procs = procs::scan(page_kb, buf, &st.prev, &mut st.no_io);
 
     // Group of every process (kept for its whole life: a daemon that detaches stays with what started it)
@@ -209,14 +194,13 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
     let mut started: Vec<u32> = Vec::new();
     for (&pid, p) in &procs {
         let key = (pid, p.start);
-        let g = match st.groups.get(&key) {
-            Some(g) => g.clone(),
-            None => {
-                let g = procs::group_of(pid, &procs, &mut st.names);
-                st.groups.insert(key, g.clone());
-                started.push(pid);
-                g
-            }
+        let g = if let Some(g) = st.groups.get(&key) {
+            g.clone()
+        } else {
+            let g = procs::group_of(pid, &procs, &mut st.names);
+            st.groups.insert(key, g.clone());
+            started.push(pid);
+            g
         };
         pid_group.insert(pid, g);
     }
@@ -245,7 +229,7 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
     let mut rows: BTreeMap<GroupId, GroupRow> = BTreeMap::new();
     let mut gone_by_parent: HashMap<u32, u64> = HashMap::new();
     for (pid, p) in &st.prev {
-        if !procs.get(pid).is_some_and(|c| c.start == p.start) {
+        if procs.get(pid).is_none_or(|c| c.start != p.start) {
             *gone_by_parent.entry(p.ppid).or_default() += p.ticks + p.cticks;
         }
     }
@@ -257,18 +241,15 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
         if first {
             continue;
         }
-        match st.prev.get(pid).filter(|q| q.start == p.start) {
-            Some(q) => {
-                let children = p.cticks.saturating_sub(q.cticks).saturating_sub(gone_by_parent.get(pid).copied().unwrap_or(0));
-                row.cpu += p.ticks.saturating_sub(q.ticks) + children;
-                row.rd += p.rd.saturating_sub(q.rd);
-                row.wr += p.wr.saturating_sub(q.wr);
-            }
-            None => {
-                row.cpu += p.ticks + p.cticks;
-                row.rd += p.rd;
-                row.wr += p.wr;
-            }
+        if let Some(q) = st.prev.get(pid).filter(|q| q.start == p.start) {
+            let children = p.cticks.saturating_sub(q.cticks).saturating_sub(gone_by_parent.get(pid).copied().unwrap_or(0));
+            row.cpu += p.ticks.saturating_sub(q.ticks) + children;
+            row.rd += p.rd.saturating_sub(q.rd);
+            row.wr += p.wr.saturating_sub(q.wr);
+        } else {
+            row.cpu += p.ticks + p.cticks;
+            row.rd += p.rd;
+            row.wr += p.wr;
         }
     }
     for r in rows.values_mut() {
@@ -299,14 +280,13 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
         if first || due {
             st.counter = Counter::open(); // again now and then: it may have been started, or started again
         }
-        let known = match st.counter.as_ref().and_then(Counter::read) {
-            Some(list) => from_counter(st, &list, first || due, &mut rows, &procs, &pid_group),
-            None => {
-                // What the counter already attributed is not counted twice
-                let fresh = first || st.counts.take().is_some();
-                let sum = from_sockets(st, Some(&mut rows).filter(|_| !fresh), &procs, &pid_group);
-                (!fresh).then_some(sum)
-            }
+        let known = if let Some(list) = st.counter.as_ref().and_then(Counter::read) {
+            from_counter(st, &list, first || due, &mut rows, &procs, &pid_group)
+        } else {
+            // What the counter already attributed is not counted twice
+            let fresh = first || st.counts.take().is_some();
+            let sum = from_sockets(st, (!fresh).then_some(&mut rows), &procs, &pid_group);
+            (!fresh).then_some(sum)
         };
         let (prx, ptx) = std::mem::take(&mut st.pending);
         if let Some((rx, tx)) = known
@@ -335,21 +315,21 @@ fn sample(st: &mut State, sensors: &Sensors, page_kb: u64, t: u64, day: &str, dt
     let (mem_kb, swap_kb) = machine::memory(buf);
     let p = st.counters;
     let m = Machine {
-        cpu_busy: c.cpu_busy.saturating_sub(p.cpu_busy) * (!first as u64),
-        cpu_total: machine::cpu_total(p.cpu_total, c.cpu_total, dt_ms) * (!first as u64),
+        cpu_busy: c.cpu_busy.saturating_sub(p.cpu_busy) * u64::from(!first),
+        cpu_total: machine::cpu_total(p.cpu_total, c.cpu_total, dt_ms) * u64::from(!first),
         mem_kb,
         swap_kb,
-        psi_cpu: c.psi_cpu.saturating_sub(p.psi_cpu) * (!first as u64),
-        psi_mem: c.psi_mem.saturating_sub(p.psi_mem) * (!first as u64),
-        psi_mem_full: c.psi_mem_full.saturating_sub(p.psi_mem_full) * (!first as u64),
-        psi_io: c.psi_io.saturating_sub(p.psi_io) * (!first as u64),
+        psi_cpu: c.psi_cpu.saturating_sub(p.psi_cpu) * u64::from(!first),
+        psi_mem: c.psi_mem.saturating_sub(p.psi_mem) * u64::from(!first),
+        psi_mem_full: c.psi_mem_full.saturating_sub(p.psi_mem_full) * u64::from(!first),
+        psi_io: c.psi_io.saturating_sub(p.psi_io) * u64::from(!first),
         rx,
         tx,
         bat_mw: sensors.battery_mw(),
         temp_c: sensors.temp_c(),
         freq_mhz: sensors.freq_mhz(),
         locked_s: if locked { secs } else { 0 },
-        throttle_ms: c.throttle_ms.saturating_sub(p.throttle_ms) * (!first as u64),
+        throttle_ms: c.throttle_ms.saturating_sub(p.throttle_ms) * u64::from(!first),
     };
     st.counters = c;
 
@@ -436,8 +416,7 @@ fn from_counter(
         owners_by_pid(st, list, procs, pid_group); // it only kept the owners of the sockets it knows
     }
     st.past.clear();
-    // SAFETY: getuid has no precondition
-    let me = unsafe { libc::getuid() };
+    let me = sys::uid();
     let mut sum = (0, 0);
     for (cookie, e, rx, tx) in news {
         let g = match st.owners.get(&cookie) {
@@ -526,8 +505,7 @@ fn user_group(st: &mut State, uid: u32) -> GroupId {
 
 // Process and group of the sockets seen for the first time
 fn find_owners(st: &mut State, socks: &HashMap<u64, Sock>, procs: &HashMap<u32, Proc>, pid_group: &HashMap<u32, GroupId>) {
-    // SAFETY: getuid has no precondition
-    let me = unsafe { libc::getuid() };
+    let me = sys::uid();
     let new: Vec<&Sock> = socks.values().filter(|s| s.inode != 0 && !st.owners.contains_key(&s.cookie)).collect();
     let wanted: Vec<u32> = new.iter().filter(|s| s.uid == me).map(|s| s.inode).collect();
     let mut pids = HashMap::new();
@@ -536,7 +514,7 @@ fn find_owners(st: &mut State, socks: &HashMap<u64, Sock>, procs: &HashMap<u32, 
         // Kernel threads and unreadable processes never
         let readable = |pid: &u32| {
             let p = &procs[pid];
-            p.ppid != 2 && *pid != 2 && !st.no_io.contains_key(&(*pid, p.start))
+            p.ppid != 2 && *pid != 2 && !st.no_io.contains(&(*pid, p.start))
         };
         // A new socket is usually opened by a new process or one that owns sockets already: those first
         let fresh = procs.keys().copied().filter(|p| !st.prev.contains_key(p) && readable(p));

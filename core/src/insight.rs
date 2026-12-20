@@ -1,4 +1,7 @@
 // Commands built on the analysis: findings, report, compare, release, check.
+// Statistics: counters (bytes, ticks, kB, ms) stay far below 2^52, where f64 is exact; the casts back to integers are of
+// rounded averages and ratios, never negative, and saturate in Rust anyway
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use crate::{
     analysis::{self, Finding, Severity, Use},
     collect::now,
@@ -7,6 +10,7 @@ use crate::{
     report::{Totals, duration, human, json_str, local_time, num, request_flush, totals},
     store,
 };
+use std::fmt::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -40,7 +44,7 @@ fn parse(command: &str, args: &[String], since: u64) -> Option<Args> {
     Some(a)
 }
 
-fn group_name(g: &Option<GroupId>) -> &str {
+fn group_name(g: Option<&GroupId>) -> &str {
     g.as_ref().map_or("machine", |g| g.name.as_str())
 }
 
@@ -50,7 +54,7 @@ fn finding_json(f: &Finding) -> String {
         json_str(f.rule),
         json_str(if f.severity == Severity::Warning { "warning" } else { "notice" }),
         f.group.as_ref().map_or("null".into(), |g| json_str(&format!("{}:{}", g.kind, g.name))),
-        json_str(group_name(&f.group)),
+        json_str(group_name(f.group.as_ref())),
         f.group.as_ref().map_or("null".into(), |g| json_str(Kind::from_code(g.kind).label())),
         f.since,
         json_str(f.metric),
@@ -65,7 +69,7 @@ fn print_findings(list: &[Finding]) {
     }
     for f in list {
         let mark = if f.severity == Severity::Warning { "!" } else { " " };
-        println!("{mark} {:<22} {:<11} {}", group_name(&f.group), f.rule, f.message());
+        println!("{mark} {:<22} {:<11} {}", group_name(f.group.as_ref()), f.rule, f.message());
     }
 }
 
@@ -147,8 +151,8 @@ type Metric = (&'static str, &'static str, fn(&Totals) -> f64);
 const METRICS: [Metric; 5] = [
     ("cpu", "% of a core", |t| t.cpu_s),
     ("memory", "MiB", |t| t.own_avg_mib()),
-    ("network", "MiB", |t| (t.rx + t.tx) as f64 / 1048576.0),
-    ("write", "MiB", |t| t.wr as f64 / 1048576.0),
+    ("network", "MiB", |t| (t.rx + t.tx) as f64 / 1_048_576.0),
+    ("write", "MiB", |t| t.wr as f64 / 1_048_576.0),
     ("wakeups", "per s", |t| t.wake as f64),
 ];
 
@@ -323,7 +327,7 @@ pub fn check() -> i32 {
     let mut known = notified(&dir, to);
     let mut sent = BTreeSet::new();
     for f in list.iter().filter(|f| f.severity == Severity::Warning) {
-        let name = group_name(&f.group);
+        let name = group_name(f.group.as_ref());
         let key = format!("{} {} {name}", f.rule, f.metric);
         if known.contains_key(&key) || !sent.insert(key.clone()) {
             continue;
@@ -344,7 +348,10 @@ pub fn check() -> i32 {
         }
     }
     if !sent.is_empty() {
-        let text: String = known.iter().map(|(k, t)| format!("{t} {k}\n")).collect();
+        let text = known.iter().fold(String::new(), |mut text, (k, t)| {
+            let _ = writeln!(text, "{t} {k}");
+            text
+        });
         if let Err(e) = fs::write(dir.join("notified"), text) {
             eprintln!("fili-stats: notified: {e}");
             return 1;
